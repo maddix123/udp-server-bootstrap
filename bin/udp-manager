@@ -97,7 +97,11 @@ need_root() {
   return 1
 }
 
-pause_key() { printf '\n   %sPress Enter to return to the menu…%s' "$D" "$N"; read -r _ || true; }
+pause_key() {
+  [[ -t 0 && -t 1 ]] || return 0     # non-interactive (script/ssh pipe): never wait
+  printf '\n   %sPress Enter to return to the menu…%s' "$D" "$N"
+  read -r _ || true
+}
 
 # ---------------------------------------------------------------- agent glue
 agent() {
