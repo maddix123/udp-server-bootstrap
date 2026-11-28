@@ -616,7 +616,8 @@ printf '\n%sdone%s\n' "$C_OK" "$C_OFF"
 if [[ "$ROLE" != "portal" ]]; then
   printf '  role      : %s\n' "$ROLE"
   printf '  udp port  : %s\n' "$UDP_PORT"
-  printf '  client id : <any-name>:<password>@%s:1-65535\n' "$(curl -fsS --max-time 8 https://api.ipify.org 2>/dev/null || echo '<server-ip>')"
+  printf '  config    : %s:1-65535@<user>:<password>\n' "$(curl -fsS --max-time 8 https://api.ipify.org 2>/dev/null || echo '<server-ip>')"
+  printf '  clients   : type "maddix" and pick [2] / [3]\n'
 fi
 if [[ "$ROLE" != "server" ]]; then
   ip_now="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
