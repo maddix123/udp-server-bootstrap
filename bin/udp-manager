@@ -18,7 +18,8 @@ TUNNEL_UNIT="udp-custom"
 DEFAULT_PORT="${UDP_PORT:-36712}"
 
 # ---------------------------------------------------------------- colours
-if [[ -t 1 ]] && [[ "${TERM:-dumb}" != "dumb" ]]; then
+# colour when writing to a terminal (a pty with no TERM still deserves colour)
+if [[ -t 1 ]] && [[ "${TERM:-}" != "dumb" ]] && [[ "${NO_COLOR:-}" == "" ]]; then
   R=$'\033[1;31m'; G=$'\033[1;32m'; Y=$'\033[1;33m'; B=$'\033[1;34m'
   C=$'\033[1;36m'; M=$'\033[1;35m'; W=$'\033[1;37m'; D=$'\033[2m'; N=$'\033[0m'
   BOLD=$'\033[1m'
