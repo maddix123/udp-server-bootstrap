@@ -294,6 +294,21 @@ JSON
     ln -sf /usr/local/bin/maddix /usr/local/bin/udp
     ok "installed udp-agent, udp-usage, udp-connlimit"
     ok "control panel ready - type 'maddix' on this server"
+
+    # login banner (interactive shells only, never in scripts)
+    cat > /etc/profile.d/maddix-motd.sh <<'MOTD'
+# Maddix Pro login banner
+case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
+_pub_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+printf '\n\033[1;31m  ═══════════════════════════════════════════════════\033[0m\n'
+printf '   \033[1;33m⚡ MADDIX PRO — UDP SERVER ⚡\033[0m\n'
+printf '   \033[2mWhatsApp +256 752 972 945\033[0m\n'
+printf '\033[1;31m  ═══════════════════════════════════════════════════\033[0m\n'
+[ -n "$_pub_ip" ] && printf '   \033[1;36mIP\033[0m %-16s \033[1;36mUDP\033[0m 1-65535\n' "$_pub_ip"
+printf '   type \033[1;32mmaddix\033[0m for the control panel\n\n'
+MOTD
+    chmod 644 /etc/profile.d/maddix-motd.sh
+    ok "login banner installed"
   else
     printf '  %s[dry-run]%s would install udp-agent, udp-usage, udp-connlimit to /usr/local/bin\n' "$C_DIM" "$C_OFF"
   fi

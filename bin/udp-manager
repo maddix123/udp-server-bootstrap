@@ -167,22 +167,23 @@ do_list() {
     pause_key; return
   fi
   local ip; ip="$(public_ip)"
-  printf '   %s%-14s %-6s %-12s %s%s\n' "$D" "CLIENT" "DEV." "EXPIRES" "CONFIG" "$N"
-  thin
-  local line_
+  local n=0 line_
   while IFS= read -r line_; do
-    local u uid lim pw st exp
+    local u uid lim pw st exp badge ends
     IFS='|' read -r _tag u uid lim pw st exp _rest <<< "$line_"
-    local badge
-    case "$st" in
-      L) badge="${R}blocked${N}" ;;
-      *) [[ "$(date -d "$exp" +%s 2>/dev/null || echo 0)" -lt "$(date +%s)" ]] && badge="${Y}expired${N}" || badge="${G}$st${N}" ;;
-    esac
-    printf '   %s%-14s%s %-6s %-12s %s%s:%s@%s:%s%s  %s\n' \
-      "$W" "$u" "$N" "$lim" "$exp" "$C" "$ip" "1-65535" "$u" "$pw" "$N" "$badge"
+    n=$((n+1))
+    if [[ "$st" == "L" ]]; then badge="${R}blocked${N}"
+    elif [[ "$(date -d "$exp" +%s 2>/dev/null || echo 0)" -lt "$(date +%s)" ]]; then badge="${Y}expired${N}"
+    else badge="${G}active${N}"; fi
+    ends="$(date -d "$exp" '+%d %b %Y' 2>/dev/null || echo "$exp")"
+    printf '   %s%s%s  %s· %s device%s%s  %s· ends %s%s  %s\n' \
+      "$W" "$u" "$N" "$D" "$lim" "$([[ "$lim" == "1" ]] || echo s)" "$N" "$D" "$ends" "$N" "$badge"
+    printf '     %s%s:%s@%s:%s%s\n' "$C" "$ip" "1-65535" "$u" "$pw" "$N"
+    [[ $n -lt $(printf '%s\n' "$rows" | wc -l) ]] && printf '\n'
   done <<< "$rows"
   thin
-  printf '   %sformat: IP:1-65535@USER:PASSWORD%s\n' "$D" "$N"
+  printf '   %sformat%s  IP:1-65535@USER:PASSWORD   %s· %s client%s%s\n' \
+    "$D" "$N" "$D" "$n" "$([[ "$n" == "1" ]] || echo s)" "$N"
   pause_key
 }
 
