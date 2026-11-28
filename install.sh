@@ -225,10 +225,12 @@ JSON
   done
   [[ -f "$SRC/systemd/udp-usage-sync.timer" ]] && install -m 644 "$SRC/systemd/udp-usage-sync.timer" /etc/systemd/system/udp-usage-sync.timer
   systemctl daemon-reload
-  systemctl enable --now udp-firewall.service  >/dev/null 2>&1 || true
-  systemctl enable --now udp-custom.service    >/dev/null 2>&1 || true
-  systemctl enable --now udp-usage-sync.timer  >/dev/null 2>&1 || true
-  systemctl enable --now udp-connlimit.service >/dev/null 2>&1 || true
+  # enable *and restart*: on a re-run the running process would otherwise keep the old code in memory
+  systemctl enable udp-firewall.service udp-custom.service udp-usage-sync.timer udp-connlimit.service >/dev/null 2>&1 || true
+  systemctl restart udp-firewall.service  >/dev/null 2>&1 || true
+  systemctl restart udp-custom.service    >/dev/null 2>&1 || true
+  systemctl restart udp-usage-sync.timer  >/dev/null 2>&1 || true
+  systemctl restart udp-connlimit.service >/dev/null 2>&1 || true
   sleep 3
   systemctl is-active --quiet udp-custom || die "udp-custom did not start: $(systemctl status udp-custom --no-pager -n 5 | tail -5)"
   ok "tunnel, limiter, firewall and accounting are running"
@@ -364,7 +366,8 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
-  systemctl enable --now udp-portal.service >/dev/null 2>&1 || true
+  systemctl enable udp-portal.service >/dev/null 2>&1 || true
+  systemctl restart udp-portal.service >/dev/null 2>&1 || true
   sleep 4
   systemctl is-active --quiet udp-portal || die "portal did not start: $(journalctl -u udp-portal -n 8 --no-pager -o cat | tail -6)"
   local code
