@@ -1,0 +1,14 @@
+[Unit]
+Description=UDP tunnel firewall (DNAT 1:65535 -> listener + accounting chains)
+After=network-online.target
+Wants=network-online.target
+Before=udp-custom.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/udp-firewall.sh
+ExecStop=/bin/true
+
+[Install]
+WantedBy=multi-user.target

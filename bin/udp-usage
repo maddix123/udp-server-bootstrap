@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""
+udp-usage — per-client traffic accounting for UDP-Custom / udp-excellent.
+
+The tunnel runs as root, so iptables "owner UID" rules can never attribute traffic
+to a client (every byte lands on root). Instead we read the tunnel's own log to map
+client IP -> username, then count bytes per client IP with iptables counters in a
+dedicated chain.
+
+Modes:
+  sync    fold live iptables counters into the per-client daily/lifetime totals
+          and refresh the IP->user mapping  (cron, every minute)
+  report  print per-client totals  (add --json for the portal)
+  reset   zero today's counters for every client
+
+State lives in /var/lib/udp-usage/state.json:
+  {
+    "date":     "2026-11-20",
+    "clients":  {"name": {"day_down","day_up","total_down","total_up","last_seen"}},
+    "snapshot": {"in": {ip: bytes}, "out": {ip: bytes}},
+    "history":  {"2026-11-19": {"name": {"down": ..., "up": ...}}}
+  }
+"""
+import json, os, re, subprocess, sys
+from datetime import datetime, timedelta, timezone
+
+UNIT    = os.environ.get("UDP_UNIT", "udp-custom")
+PORT    = os.environ.get("UDP_PORT", "36712")
+TZNAME  = os.environ.get("UDP_TZ", "Africa/Kampala")
+CHAIN_IN, CHAIN_OUT = "UDPACCT_IN", "UDPACCT_OUT"
+STATE   = "/var/lib/udp-usage/state.json"
+MAPPING = "/var/lib/udp-usage/ipmap.json"
+SEEN_HOURS = 26          # keep counting rules for IPs seen in the last N hours
+MARK = "udp-acct"
+KEEP_DAYS = 30
+
+
+def sh(cmd, timeout=25):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def now_tz():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(TZNAME))
+    except Exception:
+        return datetime.now(timezone.utc) + timedelta(hours=3)
+
+
+def today_str():
+    return now_tz().strftime("%Y-%m-%d")
+
+
+# ---------------------------------------------------------------- firewall side
+def ensure_chains():
+    for ch, hook in ((CHAIN_IN, "INPUT"), (CHAIN_OUT, "OUTPUT")):
+        if sh(f"iptables -n -L {ch} >/dev/null 2>&1; echo $?").strip() != "0":
+            sh(f"iptables -N {ch} 2>/dev/null")
+        if sh(f"iptables -C {hook} -j {ch} 2>/dev/null; echo $?").strip() != "0":
+            sh(f"iptables -I {hook} 1 -j {ch}")
+
+
+def collect_log():
+    """{ip: set(users)} from recent tunnel log lines."""
+    since = (now_tz().astimezone(timezone.utc) - timedelta(hours=SEEN_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    out = sh(f'journalctl -u {UNIT} --since "{since}" --no-pager -o cat 2>/dev/null', timeout=60)
+    found = {}
+    for m in re.finditer(r"\[src:([0-9.]+):\d+\].*?\[user:([^\]]+)\]", out):
+        found.setdefault(m.group(1), set()).add(m.group(2).strip())
+    return found
+
+
+IP_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})(?![/\d.])")
+
+
+def ip_in(line):
+    m = IP_RE.search(line)
+    if not m:
+        return None
+    ip = m.group(1)
+    return None if ip == "0.0.0.0" else ip
+
+
+def current_rules():
+    have = {"in": {}, "out": {}}
+    for direction, chain in (("in", CHAIN_IN), ("out", CHAIN_OUT)):
+        for line in sh(f"iptables -S {chain} 2>/dev/null").splitlines():
+            if MARK not in line:
+                continue
+            ip = ip_in(line)
+            if ip:
+                have[direction][ip] = line
+    return have
+
+
+def add_rules(ip):
+    # upload   : client -> server, arrives on INPUT with dport 36712
+    # download : server -> client, leaves on OUTPUT with sport 36712
+    sh(f'iptables -C {CHAIN_IN} -p udp -s {ip} --dport {PORT} -m comment --comment {MARK} -j RETURN 2>/dev/null '
+       f'|| iptables -A {CHAIN_IN} -p udp -s {ip} --dport {PORT} -m comment --comment {MARK} -j RETURN')
+    sh(f'iptables -C {CHAIN_OUT} -p udp -d {ip} --sport {PORT} -m comment --comment {MARK} -j RETURN 2>/dev/null '
+       f'|| iptables -A {CHAIN_OUT} -p udp -d {ip} --sport {PORT} -m comment --comment {MARK} -j RETURN')
+
+
+def del_rule(direction, ip):
+    chain = CHAIN_IN if direction == "in" else CHAIN_OUT
+    proto = f"-s {ip} --dport {PORT}" if direction == "in" else f"-d {ip} --sport {PORT}"
+    sh(f"iptables -D {chain} -p udp {proto} -m comment --comment {MARK} -j RETURN 2>/dev/null")
+
+
+def read_counters():
+    """{(direction, ip): cumulative bytes} from our chains."""
+    res = {}
+    for direction, chain in (("in", CHAIN_IN), ("out", CHAIN_OUT)):
+        for line in sh(f"iptables -L {chain} -n -x -v 2>/dev/null").splitlines():
+            if MARK not in line:
+                continue
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            try:
+                b = int(parts[1])
+            except ValueError:
+                continue
+            ip = ip_in(line)
+            if ip:
+                res[(direction, ip)] = b
+    return res
+
+
+# ---------------------------------------------------------------- state helpers
+def load(p, default):
+    try:
+        return json.load(open(p))
+    except Exception:
+        return default
+
+
+def save(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    json.dump(d, open(tmp, "w"), indent=1)
+    os.replace(tmp, p)
+
+
+def blank_state():
+    return {"date": today_str(), "clients": {}, "snapshot": {"in": {}, "out": {}}, "history": {}}
+
+
+def client_rec(st, name):
+    return st["clients"].setdefault(
+        name, {"day_down": 0, "day_up": 0, "total_down": 0, "total_up": 0, "last_seen": 0})
+
+
+def roll_day(st):
+    """Archive yesterday and start a fresh day when the local date changes."""
+    today = today_str()
+    if st.get("date") == today:
+        return False
+    if st.get("clients"):
+        st.setdefault("history", {})[st.get("date") or "unknown"] = {
+            n: {"down": c.get("day_down", 0), "up": c.get("day_up", 0)}
+            for n, c in st["clients"].items()
+        }
+        # keep history bounded
+        hist = st["history"]
+        for old in sorted(hist)[:-KEEP_DAYS]:
+            hist.pop(old, None)
+    for c in st.get("clients", {}).values():
+        c["day_down"] = 0
+        c["day_up"] = 0
+    st["date"] = today
+    return True
+
+
+# ---------------------------------------------------------------- commands
+def cmd_sync():
+    ensure_chains()
+    ipmap = collect_log()
+
+    # keep the counting rules in step with who is actually connected
+    rules = current_rules()
+    added = removed = 0
+    for ip in ipmap:
+        if ip not in rules["in"]:
+            add_rules(ip)
+            added += 1
+    for ip in list(rules["in"]):
+        if ip not in ipmap:
+            del_rule("in", ip)
+            del_rule("out", ip)
+            removed += 1
+
+    save(MAPPING, {ip: sorted(u) for ip, u in ipmap.items()})
+
+    # ---- fold deltas into per-client totals ----
+    st = load(STATE, blank_state())
+    for key in ("date", "clients", "snapshot", "history"):
+        st.setdefault(key, blank_state()[key])
+    st["snapshot"].setdefault("in", {})
+    st["snapshot"].setdefault("out", {})
+    rolled = roll_day(st)
+
+    counters = read_counters()
+    prev = st["snapshot"]
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    moved = 0
+
+    for (direction, ip), cur in counters.items():
+        before = int(prev.get(direction, {}).get(ip, 0) or 0)
+        delta = cur - before if cur >= before else cur   # counter was zeroed -> take as-is
+        if delta <= 0:
+            continue
+        moved += delta
+        names = ipmap.get(ip) or []
+        if not names:
+            continue
+        share = 1.0 / len(names)
+        for n in names:
+            rec = client_rec(st, n)
+            if direction == "in":
+                rec["day_down"] += int(delta * share)
+                rec["total_down"] += int(delta * share)
+            else:
+                rec["day_up"] += int(delta * share)
+                rec["total_up"] += int(delta * share)
+            rec["last_seen"] = now_ts
+
+    # snapshot only what still exists, so removed IPs don't leave stale baselines
+    st["snapshot"] = {
+        "in": {ip: b for (d, ip), b in counters.items() if d == "in"},
+        "out": {ip: b for (d, ip), b in counters.items() if d == "out"},
+    }
+    save(STATE, st)
+
+    print(f"sync: {len(ipmap)} active client IPs | +{added} rules | -{removed} stale | "
+          f"{moved/1048576:.1f} MB folded | day={st['date']}{' (rolled)' if rolled else ''}")
+
+
+def build_report():
+    st = load(STATE, blank_state())
+    clients = st.get("clients", {})
+    ipmap = load(MAPPING, {})
+    ips_of = {}
+    for ip, names in ipmap.items():
+        for n in names:
+            ips_of.setdefault(n, []).append(ip)
+
+    out = []
+    for name, c in clients.items():
+        day = c.get("day_down", 0) + c.get("day_up", 0)
+        total = c.get("total_down", 0) + c.get("total_up", 0)
+        out.append({
+            "username": name,
+            "day_down": c.get("day_down", 0),
+            "day_up": c.get("day_up", 0),
+            "day_bytes": day,
+            "gb_day": round(day / 1073741824, 3),
+            "total_down": c.get("total_down", 0),
+            "total_up": c.get("total_up", 0),
+            "total_bytes": total,
+            "gb_total": round(total / 1073741824, 3),
+            "ips": sorted(ips_of.get(name, [])),
+            "last_seen": c.get("last_seen", 0),
+        })
+    out.sort(key=lambda x: -x["day_bytes"])
+    return st, out
+
+
+def cmd_report(as_json=False):
+    st, out = build_report()
+    day_total = sum(o["day_bytes"] for o in out)
+    all_total = sum(o["total_bytes"] for o in out)
+
+    if as_json:
+        print(json.dumps({
+            "generated": datetime.now(timezone.utc).isoformat(),
+            "date": st.get("date"),
+            "timezone": TZNAME,
+            "day_total_bytes": day_total,
+            "day_total_gb": round(day_total / 1073741824, 3),
+            "total_bytes": all_total,
+            "clients": out,
+        }, indent=1))
+        return
+
+    print(f"{'client':<14}{'down':>10}{'up':>10}{'today':>10}{'lifetime':>11}")
+    for o in out:
+        print(f"{o['username']:<14}{o['day_down']/1048576:>9.1f}M{o['day_up']/1048576:>9.1f}M"
+              f"{o['gb_day']:>9.2f}G{o['gb_total']:>10.2f}G")
+    print(f"\nTODAY {day_total/1073741824:.3f} GB  |  LIFETIME {all_total/1073741824:.3f} GB"
+          f"  across {len(out)} clients  (day = {st.get('date')})")
+
+
+def cmd_reset():
+    st = load(STATE, blank_state())
+    for c in st.get("clients", {}).values():
+        c["day_down"] = 0
+        c["day_up"] = 0
+    st["date"] = today_str()
+    save(STATE, st)
+    for ch in (CHAIN_IN, CHAIN_OUT):
+        sh(f"iptables -Z {ch}")
+    print(f"today's counters zeroed for {len(st.get('clients', {}))} clients")
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "report"
+    if mode == "sync":
+        cmd_sync()
+    elif mode == "report":
+        cmd_report("--json" in sys.argv)
+    elif mode == "reset":
+        cmd_reset()
+    else:
+        print(__doc__)
+        sys.exit(1)

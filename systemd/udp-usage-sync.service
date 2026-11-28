@@ -1,0 +1,6 @@
+[Unit]
+Description=UDP per-client traffic accounting sync
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/udp-usage sync

@@ -1,0 +1,136 @@
+#!/bin/bash
+# UDP Multi-Server Agent v1 — manages client (as system-user) accounts on THIS server.
+# Auth: only via SSH key from the portal server. Commands on stdin.
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+UNAME_RE='^[A-Za-z_][A-Za-z0-9_.-]{0,31}$'
+META_DIR=/etc/UDPCustom/expiration
+mkdir -p "$META_DIR"
+chmod 700 /etc/UDPCustom "$META_DIR" 2>/dev/null || true
+
+kv() { python3 -c "import json,sys; d=json.load(open('$META_DIR/'"$1"'','utf-8')) if False else None" 2>/dev/null; }
+
+action="${1:-}"; shift || true
+user="${1:-}"
+
+case "$action" in
+  ping)
+    echo "OK $(hostname) udp=$(ss -uln | grep -q ':36712' && echo up || echo down) agents=$(id -un)"
+    ;;
+
+  list)
+    while IFS=: read -r name _ uid _ gecos _ _ _; do
+      # same filter as the portal: shell=false users that have a GECOS "limit,password"
+      [[ "$gecos" == *","* ]] || continue
+      limit="${gecos%%,*}"; password="${gecos#*,}"
+      expj=""; [ -f "$META_DIR/$name" ] && expj=$(tr -d "\n" < "$META_DIR/$name" 2>/dev/null)
+      locked=$(passwd -S "$name" 2>/dev/null | awk '{print $2}')
+      expdate=$(chage -l "$name" 2>/dev/null | awk -F: '/Account expires/ {gsub(/^[ \t]+/,"",$2); print $2}')
+      echo "USER|$name|$uid|$limit|$password|$locked|$expdate|$expj"
+    done < <(awk -F: '($7 ~ /false|nologin/) && ($3 >= 1000)' /etc/passwd)
+    ;;
+
+  create)
+    # args: user password duration(e.g. 30d) limit(gb) email phone
+    password="${2:-}"; duration="${3:-30d}"; limit="${4:-1}"; email="${5:-}"; phone="${6:-}"
+    [[ "$user" =~ $UNAME_RE ]] || { echo "ERR invalid username"; exit 2; }
+    id -u "$user" &>/dev/null && { echo "ERR user exists"; exit 3; }
+    val=$(echo "$duration" | grep -oE '^[0-9]+' || echo 30); unit=$(echo "$duration" | grep -oE '[dhm]$' || echo d)
+    case "$unit" in d) secs=$((val*86400));; h) secs=$((val*3600));; m) secs=$((val*60));; esac
+    now=$(date +%s); exp=$((now+secs)); days=$(( (secs+86399)/86400 ))
+    valid=$(date '+%Y-%m-%d' -d "+$days days")
+    useradd -M -s /bin/false -e "$valid" -K PASS_MAX_DAYS=$days -c "$limit,$password" "$user" || { echo "ERR useradd failed"; exit 4; }
+    echo "$user:$password" | chpasswd || { echo "ERR chpasswd failed"; exit 5; }
+    python3 - "$META_DIR/$user" "$exp" "$email" "$phone" <<'PY'
+import json,sys,datetime
+path,exp,email,phone=sys.argv[1],int(sys.argv[2]),sys.argv[3],sys.argv[4]
+json.dump({"expTimestamp":exp,"email":email,"phone":phone,"dailyBytes":0,
+           "sent2GBWarningToday":False,
+           "lastResetDate":datetime.datetime.utcnow().strftime("%Y-%m-%d")},
+          open(path,"w"),indent=2)
+PY
+    iptables -I OUTPUT -m owner --uid-owner "$user" -j ACCEPT 2>/dev/null
+    iptables -I INPUT  -m owner --uid-owner "$user" -j ACCEPT 2>/dev/null
+    echo "OK created $user exp=$(date -d @$exp '+%Y-%m-%d %H:%M')"
+    ;;
+
+  delete)
+    [[ "$user" =~ $UNAME_RE ]] || { echo "ERR invalid"; exit 2; }
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    iptables -D OUTPUT -m owner --uid-owner "$user" -j ACCEPT 2>/dev/null
+    iptables -D INPUT  -m owner --uid-owner "$user" -j ACCEPT 2>/dev/null
+    userdel "$user" 2>/dev/null; rm -f "$META_DIR/$user"
+    echo "OK deleted $user"
+    ;;
+
+  block)
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    passwd -l "$user" >/dev/null && echo "OK blocked $user"
+    ;;
+
+  unblock)
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    passwd -u "$user" >/dev/null 2>&1 || true; echo "OK unblocked $user"
+    ;;
+
+  renew)
+    # args: user duration
+    duration="${2:-30d}"
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    val=$(echo "$duration" | grep -oE '^[0-9]+' || echo 30); unit=$(echo "$duration" | grep -oE '[dhm]$' || echo d)
+    case "$unit" in d) secs=$((val*86400));; h) secs=$((val*3600));; m) secs=$((val*60));; esac
+    days=$(( (secs+86399)/86400 )); valid=$(date '+%Y-%m-%d' -d "+$days days")
+    chage -E "$valid" "$user" 2>/dev/null
+    python3 - "$META_DIR/$user" "$(( $(date +%s) + secs ))" <<'PY'
+import json,sys,datetime,os
+path,exp=sys.argv[1],int(sys.argv[2])
+d={}
+if os.path.exists(path):
+    try: d=json.load(open(path))
+    except Exception: d={}
+d.update({"expTimestamp":exp,"dailyBytes":0,"sent2GBWarningToday":False,
+          "lastResetDate":datetime.datetime.utcnow().strftime("%Y-%m-%d")})
+json.dump(d,open(path,"w"),indent=2)
+PY
+    echo "OK renewed $user until $(date '+%Y-%m-%d' -d "+$days days")"
+    ;;
+
+  update-details)
+    email="${2:-}"; phone="${3:-}"
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    python3 - "$META_DIR/$user" "$email" "$phone" <<'PY'
+import json,sys,os
+path,email,phone=sys.argv[1:4]
+d={}
+if os.path.exists(path):
+    try: d=json.load(open(path))
+    except Exception: d={}
+d["email"]=email; d["phone"]=phone
+json.dump(d,open(path,"w"),indent=2)
+PY
+    echo "OK details updated $user"
+    ;;
+
+  set-password)
+    password="${2:-}"
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    echo "$user:$password" | chpasswd && echo "OK password changed $user"
+    ;;
+
+  set-limit)
+    # args: user <n>   (n = devices allowed on this account at the same time; 0 = unlimited)
+    newlimit="${2:-1}"
+    [[ "$newlimit" =~ ^[0-9]+$ ]] || { echo "ERR invalid limit"; exit 2; }
+    id -u "$user" &>/dev/null || { echo "ERR not found"; exit 3; }
+    gecos=$(getent passwd "$user" | cut -d: -f5)
+    password="${gecos#*,}"
+    usermod -c "$newlimit,$password" "$user" || { echo "ERR failed to set limit"; exit 4; }
+    echo "OK limit $user=$newlimit"
+    ;;
+
+  *)
+    echo "ERR unknown action '$action'. actions: ping list create delete block unblock renew update-details set-password set-limit"
+    exit 1
+    ;;
+esac

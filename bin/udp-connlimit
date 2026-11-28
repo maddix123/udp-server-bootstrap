@@ -1,0 +1,867 @@
+#!/usr/bin/env python3
+"""
+udp-connlimit — per-account concurrent device limiter for UDP-Custom.
+
+The tunnel (udp-custom.service) logs every session it accepts:
+
+    [INFO] [src:102.85.77.227:59420] [user:sani] Client connected
+    [INFO] [error:timeout: no recent network activity] [src:102.85.77.227:41020] Client disconnected
+
+and stores each client's allowed device count as the first field of the
+account's GECOS (set by udp-agent create:  -c "limit,password").
+
+A "device" is one source IP that currently has a live tunnel session AND is
+actually moving traffic.  Mobile clients change IP when the radio hands over,
+so an IP only counts while it is still active: a silent old session is
+dropped from the count instead of keeping the account over its limit.
+
+When an account has more active devices than its limit, ALL of that
+account's connections are cut (both devices), packets are dropped for a
+cool-down (60s, escalating to 120s/300s if it keeps happening) and the event
+is written to state.json for the portal to show.
+
+Modes
+  daemon                 loop forever, one tick every UDPCL_INTERVAL seconds
+  tick                   single pass (cron / testing)
+  status [--json]        per-client devices, limits, recent kicks
+  clear <user>           drop any active kick rules for one account
+  report                 human readable status
+  replay <file>          offline test: feed a journal log through the engine
+
+State: /var/lib/udp-connlimit/state.json
+"""
+import json, os, re, subprocess, sys, time
+from datetime import datetime, timezone
+
+UNIT      = os.environ.get("UDP_UNIT", "udp-custom")
+PORT      = os.environ.get("UDP_PORT", "36712")
+STATE     = "/var/lib/udp-connlimit/state.json"
+INTERVAL  = int(os.environ.get("UDPCL_INTERVAL", "5"))
+ACTIVE    = int(os.environ.get("UDPCL_ACTIVE", "180"))      # traffic within N s => device is live
+SESSION_IDLE = int(os.environ.get("UDPCL_IDLE", "900"))     # open session with no traffic for N s => dead
+COOLDOWN  = int(os.environ.get("UDPCL_COOLDOWN", "60"))    # first kick length
+HOLD      = int(os.environ.get("UDPCL_HOLD", "15"))        # violation must persist N s (IP hand-over safety)
+MAXSESS   = int(os.environ.get("UDPCL_SESSION_MAX", "7200"))
+SHADOW    = "/etc/shadow"
+ENFORCE_EXPIRY = os.environ.get("UDPCL_ENFORCE_EXPIRY", "1") != "0"
+BOOTSTRAP = int(os.environ.get("UDPCL_BOOTSTRAP", "21600"))  # read N s of journal on first start / upgrade
+ENFORCE   = os.environ.get("UDPCL_ENFORCE", "1") != "0"
+POLICY    = os.environ.get("UDPCL_POLICY", "first-wins")   # first-wins | cut-all
+MAX_BLOCK = int(os.environ.get("UDPCL_MAX_BLOCK", "3600"))  # hard cap on how long a device stays blocked
+CHAIN_IN  = "UDPLIMIT_IN"
+CHAIN_OUT = "UDPLIMIT_OUT"
+KICK_TAG  = "udpcl"     # comment:  udpcl:<user>
+ACT_TAG   = "udplim:act"
+
+CONNECT_RE = re.compile(r"\[src:([0-9.]+):(\d+)\] \[user:([^\]]+)\] Client connected")
+DROP_RE    = re.compile(r"\[src:([0-9.]+):(\d+)\] Client disconnected")
+TS_RE      = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2})?)")
+
+
+def parse_ts(line, fallback):
+    """Journal timestamp -> epoch seconds, timezone safe."""
+    m = TS_RE.search(line)
+    if not m:
+        return fallback
+    stamp = m.group(1)
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt = datetime.strptime(stamp, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except Exception:
+            continue
+    return fallback
+
+
+# ---------------------------------------------------------------- shell utils
+def sh(cmd, timeout=25):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def now_ts():
+    return int(time.time())
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------------------------------------------------------------- state io
+def load_state():
+    try:
+        with open(STATE) as f:
+            d = json.load(f)
+    except Exception:
+        d = {}
+    d.setdefault("cursor", now_ts() - BOOTSTRAP)
+    d.setdefault("sessions", {})     # "ip:port" -> {user, ip, opened}
+    d.setdefault("devices", {})      # ip -> {user, first, last_active, last_seen}
+    d.setdefault("counters", {})     # ip -> bytes (last reading)
+    d.setdefault("kicks", {})        # user -> {"until": ts, "ips": [...], "count": n}
+    d.setdefault("events", [])
+    d.setdefault("over_since", {})   # user -> first tick the account was over its limit
+    d.setdefault("expired", {})      # user -> {"since", "locked"} for accounts we shut off at expiry
+    if d.get("version") != 2:
+        # v1 keyed devices by bare IP, which merged accounts that share a public IP
+        d["devices"] = {}
+        d["sessions"] = {}
+        d["cursor"] = now_ts() - BOOTSTRAP   # rebuild live sessions that predate the upgrade
+        d["version"] = 2
+    return d
+
+
+def save_state(d):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1)
+    os.replace(tmp, STATE)
+
+
+# ---------------------------------------------------------------- limits
+def read_limits():
+    """limit is stored in the account GECOS as 'limit,password'."""
+    out = {}
+    override = os.environ.get("UDPCL_LIMITS_FILE")
+    if override:                       # offline testing: "user limit" per line
+        try:
+            for line in open(override):
+                bits = line.split()
+                if len(bits) >= 2 and bits[1].isdigit():
+                    out[bits[0]] = int(bits[1])
+            return out
+        except Exception:
+            pass
+    try:
+        with open("/etc/passwd") as f:
+            for line in f:
+                p = line.rstrip("\n").split(":")
+                if len(p) < 7:
+                    continue
+                name, uid, gecos, shell = p[0], p[2], p[4], p[6]
+                try:
+                    if int(uid) < 1000:
+                        continue
+                except ValueError:
+                    continue
+                if not ("false" in shell or "nologin" in shell):
+                    continue
+                if "," not in gecos:
+                    continue
+                head = gecos.split(",")[0].strip()
+                if not head.isdigit():
+                    continue
+                out[name] = int(head)
+    except Exception:
+        pass
+    return out
+
+
+# ---------------------------------------------------------------- account expiry
+def read_expiry():
+    """user -> epoch when the account expires, straight from /etc/shadow field 8.
+
+    That is the same value chage/useradd -e write (days since epoch), so it always agrees
+    with what the portal shows and with what the agent sets on renew."""
+    out = {}
+    try:
+        with open(SHADOW) as f:
+            for line in f:
+                p = line.rstrip("\n").split(":")
+                if len(p) < 8:
+                    continue
+                name, exp = p[0], p[7].strip()
+                if not exp:
+                    continue
+                try:
+                    out[name] = int(exp) * 86400
+                except ValueError:
+                    continue
+    except Exception:
+        pass
+    return out
+
+
+def account_locked(user):
+    try:
+        out = sh(f"passwd -S {user} 2>/dev/null").split()
+        return len(out) > 1 and out[1] == "L"
+    except Exception:
+        return False
+
+
+def lock_account(user):
+    """Invalidate the stored hash so the tunnel cannot authenticate this account."""
+    if account_locked(user):
+        return False            # already locked (blocked by the admin) - leave it alone
+    sh(f"usermod -L {user} 2>/dev/null")
+    return account_locked(user)
+
+
+def unlock_account(user):
+    if not account_locked(user):
+        return False
+    sh(f"usermod -U {user} 2>/dev/null")
+    return not account_locked(user)
+
+
+# ---------------------------------------------------------------- iptables
+def ensure_chains():
+    for ch, hook in ((CHAIN_IN, "INPUT"), (CHAIN_OUT, "OUTPUT")):
+        if sh(f"iptables -n -L {ch} >/dev/null 2>&1; echo $?").strip() != "0":
+            sh(f"iptables -N {ch}")
+        if sh(f"iptables -C {hook} -j {ch} 2>/dev/null; echo $?").strip() != "0":
+            sh(f"iptables -I {hook} 1 -j {ch}")
+
+
+def ensure_hook_first():
+    """The limiter chain must sit at the very top of INPUT/OUTPUT.
+
+    Anything that returns or accepts tunnel traffic before our chain (an old conntrack rule,
+    another tool re-inserting itself at position 1) silently disables enforcement - the blocks
+    are there but no packet ever reaches them."""
+    moved = []
+    for ch, hook in ((CHAIN_IN, "INPUT"), (CHAIN_OUT, "OUTPUT")):
+        first = next((r for r in sh(f"iptables -S {hook} 2>/dev/null").splitlines() if r.startswith("-A ")), "")
+        if f"-j {ch}" not in first:
+            sh(f"iptables -D {hook} -j {ch} 2>/dev/null")
+            sh(f"iptables -I {hook} 1 -j {ch}")
+            moved.append(hook)
+    if moved:
+        print(f"[{iso(now_ts())}] HOOK re-inserted limiter chain at the top of {', '.join(moved)}", flush=True)
+    return moved
+
+
+def kick_packets(user):
+    """How many packets the block for this account has actually dropped."""
+    tag = f"{KICK_TAG}:{user}"
+    total = 0
+    for ch in (CHAIN_IN, CHAIN_OUT):
+        for line in sh(f"iptables -L {ch} -n -v -x 2>/dev/null").splitlines():
+            if tag in line:
+                try:
+                    total += int(line.split()[0])
+                except (ValueError, IndexError):
+                    pass
+    return total
+
+
+def ensure_act_rule(ip):
+    sh(f'iptables -C {CHAIN_IN} -p udp -s {ip} --dport {PORT} -m comment --comment {ACT_TAG} -j RETURN 2>/dev/null '
+       f'|| iptables -A {CHAIN_IN} -p udp -s {ip} --dport {PORT} -m comment --comment {ACT_TAG} -j RETURN')
+    sh(f'iptables -C {CHAIN_OUT} -p udp -d {ip} --sport {PORT} -m comment --comment {ACT_TAG} -j RETURN 2>/dev/null '
+       f'|| iptables -A {CHAIN_OUT} -p udp -d {ip} --sport {PORT} -m comment --comment {ACT_TAG} -j RETURN')
+
+
+def read_act_counters():
+    """ip -> total bytes across both directions"""
+    tot = {}
+    for ch in (CHAIN_IN, CHAIN_OUT):
+        for line in sh(f"iptables -L {ch} -n -x -v 2>/dev/null").splitlines():
+            if ACT_TAG not in line:
+                continue
+            parts = line.split()
+            try:
+                pkts, byts = int(parts[0]), int(parts[1])
+            except (ValueError, IndexError):
+                continue
+            # in the INPUT chain the client is the source, in OUTPUT the destination
+            cand = [x for x in parts if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", x)]
+            if not cand:
+                continue
+            ip = cand[0]
+            tot[ip] = tot.get(ip, 0) + byts
+    return tot
+
+
+def kick_rules(user):
+    """(chain, ip) pairs currently dropping this user's traffic."""
+    out = []
+    tag = f"{KICK_TAG}:{user}"
+    for ch in (CHAIN_IN, CHAIN_OUT):
+        for line in sh(f"iptables -S {ch} 2>/dev/null").splitlines():
+            if tag in line and "-j DROP" in line:
+                m = re.search(r"-s ([0-9.]+)", line) if ch == CHAIN_IN else re.search(r"-d ([0-9.]+)", line)
+                if m:
+                    out.append((ch, m.group(1)))
+    return out
+
+
+def add_kick(user, ip):
+    tag = f"{KICK_TAG}:{user}"
+    sh(f'iptables -C {CHAIN_IN} -p udp -s {ip} -m comment --comment {tag} -j DROP 2>/dev/null '
+       f'|| iptables -I {CHAIN_IN} 1 -p udp -s {ip} -m comment --comment {tag} -j DROP')
+    sh(f'iptables -C {CHAIN_OUT} -p udp -d {ip} -m comment --comment {tag} -j DROP 2>/dev/null '
+       f'|| iptables -I {CHAIN_OUT} 1 -p udp -d {ip} -m comment --comment {tag} -j DROP')
+
+
+def kick_rule_lines(user):
+    """[(chain, rule_number)] for every DROP rule belonging to this user."""
+    tag = f"{KICK_TAG}:{user}"
+    out = []
+    for ch in (CHAIN_IN, CHAIN_OUT):
+        for line in sh(f"iptables -L {ch} -n -v --line-numbers 2>/dev/null").splitlines():
+            if tag in line:
+                try:
+                    out.append((ch, int(line.split()[0])))
+                except (ValueError, IndexError):
+                    pass
+    return out
+
+
+def add_kick_flow(user, ip, port):
+    """Block one device's exact flow (used when two phones share one public IP)."""
+    tag = f"{KICK_TAG}:{user}"
+    sh(f'iptables -C {CHAIN_IN} -p udp -s {ip} --sport {port} -m comment --comment {tag} -j DROP 2>/dev/null '
+       f'|| iptables -I {CHAIN_IN} 1 -p udp -s {ip} --sport {port} -m comment --comment {tag} -j DROP')
+    sh(f'iptables -C {CHAIN_OUT} -p udp -d {ip} --dport {port} -m comment --comment {tag} -j DROP 2>/dev/null '
+       f'|| iptables -I {CHAIN_OUT} 1 -p udp -d {ip} --dport {port} -m comment --comment {tag} -j DROP')
+
+
+def block_device(user, dev, winner_ips, ip_users=None):
+    """Refuse one device.
+
+    Whole IP normally. When the address is shared - with the winning device (two phones on
+    one WiFi) or with another account (carrier NAT) - only that device's own flows are
+    dropped, so nobody else loses connectivity."""
+    ip = dev["ip"]
+    shared = shared_ip = False
+    if ip_users:
+        others = (ip_users.get(ip) or set()) - {user}
+        shared_ip = bool(others)
+    if (ip in winner_ips or shared_ip) and dev.get("ports"):
+        for port in sorted(dev["ports"]):
+            add_kick_flow(user, ip, port)
+        return {"ip": ip, "mode": "flow", "ports": sorted(dev["ports"])}
+    add_kick(user, ip)
+    return {"ip": ip, "mode": "ip", "ports": []}
+
+
+def del_kick(user):
+    """Remove this user's DROP rules (by rule number - spec matching is fragile)."""
+    for ch, num in sorted(kick_rule_lines(user), key=lambda x: x[1], reverse=True):
+        sh(f"iptables -D {ch} {num} 2>/dev/null")
+    left = kick_rule_lines(user)
+    if left:
+        print(f"WARN could not remove {len(left)} kick rule(s) for {user}: {left}", flush=True)
+    return not left
+
+
+def all_kicked_users():
+    users = set()
+    for ch in (CHAIN_IN, CHAIN_OUT):
+        for line in sh(f"iptables -S {ch} 2>/dev/null").splitlines():
+            m = re.search(rf"{KICK_TAG}:([A-Za-z0-9_.-]+)", line)
+            if m:
+                users.add(m.group(1))
+    return users
+
+
+# ---------------------------------------------------------------- ip -> user map
+IPMAP_FILE = "/var/lib/udp-usage/ipmap.json"
+
+
+def refresh_ipmap(state):
+    """Merge udp-usage's ip->user map so sessions that started before this
+    daemon (or before its journal cursor) are still attributed correctly."""
+    ipmap = state.setdefault("ipmap", {})
+    try:
+        with open(IPMAP_FILE) as f:
+            data = json.load(f)
+        for ip, users in data.items():
+            if isinstance(users, list) and users:
+                ipmap[ip] = users[0]
+            elif isinstance(users, str):
+                ipmap[ip] = users
+    except Exception:
+        pass
+    return ipmap
+
+
+def ensure_rules_bulk(ips):
+    for ip in ips:
+        ensure_act_rule(ip)
+
+
+# ---------------------------------------------------------------- journal
+def read_journal(cursor):
+    """Return (lines, new_cursor). ISO timestamps are parsed so replay == live."""
+    raw = sh(f"journalctl -u {UNIT} --since '@{cursor}' -o short-iso --no-pager 2>/dev/null", timeout=60)
+    out = []
+    newest = cursor
+    for line in raw.splitlines():
+        if "Client connected" not in line and "Client disconnected" not in line:
+            continue
+        ts = parse_ts(line, cursor)
+        if ts > newest:
+            newest = ts + 1
+        out.append((ts, line))
+    return out, newest
+
+
+# ---------------------------------------------------------------- engine
+def apply_lines(state, lines, now):
+    """Fold connect/disconnect events into sessions + devices.
+
+    A tunnel session is identified by ip:port and carries its own account name,
+    so two accounts sharing one public IP stay separate."""
+    sessions = state["sessions"]
+    devices = state["devices"]
+    touched = set()
+    for ts, line in lines:
+        m = CONNECT_RE.search(line)
+        if m:
+            ip, port, user = m.group(1), m.group(2), m.group(3)
+            sessions[f"{ip}:{port}"] = {"user": user, "ip": ip, "opened": ts}
+            key = f"{user}|{ip}"
+            d = devices.get(key) or {"user": user, "ip": ip, "first": ts}
+            d["user"] = user
+            d["ip"] = ip
+            d["last_seen"] = ts
+            devices[key] = d
+            touched.add(ip)
+            continue
+        m = DROP_RE.search(line)
+        if m:
+            sessions.pop(f"{m.group(1)}:{m.group(2)}", None)
+    return touched
+
+
+def collect_counters(state, now):
+    """Refresh per-IP activity from iptables byte counters (display + idle cap)."""
+    cur = read_act_counters()
+    prev = state.get("counters") or {}
+    devices = state["devices"]
+    owners = {}
+    for s_ in state["sessions"].values():
+        owners.setdefault(s_["ip"], set()).add(s_.get("user"))
+    for ip, byts in cur.items():
+        if byts <= prev.get(ip, 0):
+            continue
+        users = {u for u in owners.get(ip, set()) if u} or {state.get("ipmap", {}).get(ip)}
+        for user in users:
+            if not user:
+                continue
+            key = f"{user}|{ip}"
+            d = devices.get(key) or {"user": user, "ip": ip, "first": now, "last_seen": now}
+            d["last_active"] = now
+            devices[key] = d
+    # forget devices with no session and no traffic for a long time
+    live_ips = {s_["ip"] for s_ in state["sessions"].values()}
+    for key in list(devices):
+        d = devices[key]
+        if d.get("ip") in live_ips:
+            continue
+        if now - max(d.get("last_active", 0), d.get("last_seen", 0)) > max(SESSION_IDLE * 2, 1800):
+            devices.pop(key, None)
+            ip = d.get("ip")
+            if ip:
+                sh("iptables -D %s -p udp -s %s --dport %s -m comment --comment %s -j RETURN 2>/dev/null" % (CHAIN_IN, ip, PORT, ACT_TAG))
+                sh("iptables -D %s -p udp -d %s --sport %s -m comment --comment %s -j RETURN 2>/dev/null" % (CHAIN_OUT, ip, PORT, ACT_TAG))
+                cur.pop(ip, None)
+                prev.pop(ip, None)
+    state["counters"] = cur
+    return devices
+
+
+def device_user(state, ip, dev):
+    return dev.get("user") or state.get("ipmap", {}).get(ip)
+
+
+def all_active_devices(state, now):
+    """{user: {ip: {...}}} - one entry per client IP that currently holds a tunnel session.
+
+    Session-based, not traffic-based: a device that is connected but idle still counts
+    (that is what a shared account looks like).  A session only stops counting when the
+    tunnel logs its disconnect, or when nothing has moved on it for SESSION_IDLE seconds
+    (the tunnel times those out long before that)."""
+    out = {}
+    devices = state["devices"]
+    for key, sess in state["sessions"].items():
+        ip = sess.get("ip")
+        if not ip:
+            continue
+        user = sess.get("user") or state.get("ipmap", {}).get(ip)
+        if not user:
+            continue
+        d = devices.get(f"{user}|{ip}") or {}
+        opened = sess.get("opened", 0)
+        # live = traffic in the last ACTIVE s, or a session opened in the last ACTIVE s.
+        # The tunnel itself times out sessions with no traffic, so this matches reality and
+        # stops an abandoned IP (mobile hand-over) from being counted - or protected - as a device.
+        talking = (now - d.get("last_active", 0)) <= ACTIVE
+        fresh = (now - opened) <= ACTIVE
+        if not (talking or fresh):
+            continue
+        entry = out.setdefault(user, {})
+        prev = entry.get(ip)
+        opened = sess.get("opened", 0)
+        port = key.rsplit(":", 1)[-1]
+        if prev and prev["sessions"] > 0:
+            prev["sessions"] += 1
+            prev["opened"] = min(prev["opened"], opened)
+            prev["ports"].add(port)
+        else:
+            entry[ip] = {"ip": ip, "opened": opened, "last_active": d.get("last_active", 0),
+                         "sessions": 1, "ports": {port}}
+    return out
+
+
+def active_devices(state, user, now):
+    return all_active_devices(state, now).get(user, {})
+
+
+def kick_len(state, user, now):
+    ev = [e for e in state["events"] if e["user"] == user and e["action"] == "kicked" and now - e["at"] < 600]
+    n = len(ev) + 1
+    if n <= 1:
+        return COOLDOWN, n
+    if n == 2:
+        return COOLDOWN * 2, n
+    return min(COOLDOWN * 5, 300), n
+
+
+def tick(now=None, replay_lines=None):
+    now = now or now_ts()
+    state = load_state()
+    ensure_chains()
+    ensure_hook_first()
+
+    if replay_lines is None:
+        lines, cursor = read_journal(state["cursor"])
+    else:
+        lines, cursor = replay_lines, state["cursor"]
+
+    # a tunnel restart kills every session without logging disconnects
+    pid = sh(f"systemctl show -p MainPID --value {UNIT} 2>/dev/null").strip()
+    if pid and pid != "0":
+        if state.get("pid") and state["pid"] != pid:
+            state["sessions"] = {}
+            print(f"[{iso(now)}] tunnel restarted (pid {state['pid']} -> {pid}), sessions reset", flush=True)
+        state["pid"] = pid
+    for key in [k for k, v in state["sessions"].items() if now - v.get("opened", now) > MAXSESS]:
+        state["sessions"].pop(key, None)
+
+    touched = apply_lines(state, lines, now)
+    for ip in touched:
+        ensure_act_rule(ip)
+    refresh_ipmap(state)
+    ensure_rules_bulk([ip for ip in state.get("ipmap", {}) if ip not in (state.get("counters") or {})])
+    collect_counters(state, now)
+
+    limits = read_limits()
+    summary = {"at": now, "isots": iso(now), "clients": {}, "kicks": [], "released": []}
+
+    # 2. who is live right now (needed before we can judge blocks)
+    active_all = all_active_devices(state, now)
+
+    # 1. release blocks: the winner left, the block expired, or it has run too long
+    for user in list(state["kicks"]):
+        k = state["kicks"][user]
+        live_ips = set(active_all.get(user, {}))
+        # the tunnel logs a disconnect the moment a device really goes away, so a still-open
+        # session counts as "here" even when it is idle - release waits for a real disconnect
+        open_ips = {sv["ip"] for sv in state["sessions"].values() if sv.get("user") == user}
+        winner_gone = k.get("winner") not in live_ips and k.get("winner") not in open_ips
+        expired = k.get("until") is not None and now >= k["until"]
+        too_long = now - k.get("since", now) > MAX_BLOCK
+        if winner_gone or expired or too_long:
+            del_kick(user)
+            del state["kicks"][user]
+            summary["released"].append(user)
+            why = "first device left" if winner_gone else ("block ended" if expired or too_long else "released")
+            print(f"[{iso(now)}] RELEASE {user}: {why} - the slot is free again", flush=True)
+
+    # 1b. safety net: never leave a block behind when the state says nothing is blocked
+    for orphan in all_kicked_users():
+        if orphan not in state["kicks"] and orphan not in state.get("expired", {}):
+            del_kick(orphan)
+            print(f"[{iso(now)}] JANITOR removed stale block for {orphan}", flush=True)
+
+    ip_users = {}
+    for u, dv in active_all.items():
+        for ip_ in dv:
+            ip_users.setdefault(ip_, set()).add(u)
+
+    # 2a. time limit: an expired account is locked out and its devices are disconnected
+    if ENFORCE_EXPIRY:
+        expiry = read_expiry()
+        for user in limits:
+            exp = expiry.get(user)
+            rec = state["expired"].get(user)
+            if exp is not None and exp <= now:
+                if not rec:
+                    locked = lock_account(user)
+                    state["expired"][user] = {"since": now, "locked": locked}
+                    ev = {"at": now, "user": user, "action": "expired", "expired_at": exp,
+                          "locked": locked, "ips": []}
+                    state["events"].append(ev)
+                    state["events"] = state["events"][-300:]
+                    print(f"[{iso(now)}] EXPIRED {user}: account ended {iso(exp)} - "
+                          f"{'locked, ' if locked else ''}devices disconnected until renewed", flush=True)
+                # cut anything still connected right now
+                devs = active_all.get(user, {})
+                if devs:
+                    ips = sorted(devs)
+                    for d in devs.values():
+                        block_device(user, d, set(), ip_users)
+                    for key in [kk for kk, s2 in state["sessions"].items()
+                                if s2.get("user") == user]:
+                        state["sessions"].pop(key, None)
+                    state["expired"][user]["ips"] = ips
+                    print(f"[{iso(now)}] EXPIRED {user}: disconnected {', '.join(ips)}", flush=True)
+            elif rec:
+                unlocked = unlock_account(user) if rec.get("locked") else False
+                del_kick(user)
+                state["kicks"].pop(user, None)
+                del state["expired"][user]
+                ev = {"at": now, "user": user, "action": "renewed", "unlocked": unlocked, "ips": []}
+                state["events"].append(ev)
+                state["events"] = state["events"][-300:]
+                print(f"[{iso(now)}] RENEWED {user}: expiry is now {iso(exp) if exp else 'open'} - "
+                      f"{'unlocked, ' if unlocked else ''}can connect again", flush=True)
+
+    # 2b. evaluate every account
+    for user in set(list(limits) + list(active_all) + list(state["kicks"])):
+        limit = limits.get(user, 0)
+        devs = active_all.get(user, {})
+        kicking = state["kicks"].get(user)
+        summary["clients"][user] = {
+            "limit": limit,
+            "devices": [{"ip": v["ip"], "sessions": v["sessions"],
+                         "online_s": max(0, now - v["opened"]) if v["opened"] else None} for v in devs.values()],
+            "count": len(devs),
+            "kicked_until": kicking.get("until") if kicking else None,
+            "blocked": [b.get("ip") for b in (kicking or {}).get("blocked", [])],
+            "winner": (kicking or {}).get("winner"),
+            "over": bool(limit > 0 and len(devs) > limit),
+        }
+        if limit <= 0 or len(devs) <= limit:
+            state["over_since"].pop(user, None)
+            continue
+        if kicking:
+            # a block is already in force: refuse any further device that shows up too
+            winner_ips = set(kicking.get("while_online") or [])
+            already = {b.get("ip") for b in kicking.get("blocked", [])}
+            extra = [d for ip, d in devs.items() if ip not in winner_ips and ip not in already]
+            if extra:
+                for d in extra:
+                    kicking["blocked"].append(block_device(user, d, winner_ips, ip_users))
+                    for key in [kk for kk, s2 in state["sessions"].items()
+                                if s2.get("ip") == d["ip"] and s2.get("user") == user]:
+                        state["sessions"].pop(key, None)
+                print(f"[{iso(now)}] BLOCK {user}: also refused {', '.join(d['ip'] for d in extra)}", flush=True)
+            continue
+        if not ENFORCE:
+            continue
+        first_over = state["over_since"].setdefault(user, now)
+        if now - first_over < HOLD:
+            continue        # brief overlap (e.g. mobile IP hand-over) - wait it out
+
+        # who keeps the slot? the device that connected first - unless it has gone silent
+        # (mobile hand-over: the same phone arriving on a new IP must not be refused).
+        def slot_key(d):
+            talking = (now - d.get("last_active", 0)) <= 60
+            return (0 if talking else 1, d["opened"] or 0, d["ip"])
+        ordered = sorted(devs.values(), key=slot_key)
+        if POLICY == "cut-all":
+            winners, losers = [], ordered
+        else:
+            winners, losers = ordered[:limit], ordered[limit:]
+        winner_ips = {d["ip"] for d in winners}
+
+        blocked = [block_device(user, d, winner_ips, ip_users) for d in losers]
+        # drop the refused devices' sessions so the tunnel forgets them
+        for d in losers:
+            for key in [kk for kk, s2 in state["sessions"].items()
+                        if s2.get("ip") == d["ip"] and s2.get("user") == user]:
+                state["sessions"].pop(key, None)
+
+        state["kicks"][user] = {"winner": winner_ips.copy().pop() if winner_ips else None,
+                                "while_online": sorted(winner_ips),
+                                "blocked": blocked,
+                                "since": now, "until": None if winner_ips else now + COOLDOWN}
+        ev = {"at": now, "user": user, "limit": limit, "count": len(devs),
+              "winner": sorted(winner_ips), "blocked": [b["ip"] for b in blocked],
+              "action": "blocked_new_device" if winner_ips else "cut",
+              "ips": [b["ip"] for b in blocked]}
+        state["events"].append(ev)
+        state["events"] = state["events"][-300:]
+        summary["kicks"].append(ev)
+        if winner_ips:
+            print(f"[{iso(now)}] BLOCK {user}: kept {', '.join(sorted(winner_ips))} online, "
+                  f"refused {', '.join(b['ip'] for b in blocked)} (limit {limit})", flush=True)
+        else:
+            print(f"[{iso(now)}] CUT {user}: {len(devs)} devices, limit {limit} - all disconnected", flush=True)
+
+    # 3. effectiveness check: an active block that has dropped nothing is a red flag
+    for user, k in state["kicks"].items():
+        if now - k.get("since", now) < 90:
+            continue
+        if kick_packets(user) == 0 and not k.get("warned"):
+            k["warned"] = True
+            print(f"[{iso(now)}] WARN block for {user} has dropped 0 packets - checking chain hook", flush=True)
+            ensure_hook_first()
+
+    # a genuine violation is cleared once the account is back inside its limit
+    for user in list(state["over_since"]):
+        if not summary["clients"].get(user, {}).get("over"):
+            state["over_since"].pop(user, None)
+
+    state["cursor"] = cursor
+    state["updated"] = now
+    state["last_summary"] = summary
+    save_state(state)
+    return summary
+
+
+# ---------------------------------------------------------------- cli
+def status_payload():
+    state = load_state()
+    limits = read_limits()
+    now = now_ts()
+    clients = []
+    active_all = all_active_devices(state, now)
+    expiry_all = read_expiry()
+    users = set(list(limits) + list(active_all))
+    for user in sorted(users):
+        devs = active_all.get(user, {})
+        k = state["kicks"].get(user) or {}
+        clients.append({
+            "username": user,
+            "limit": limits.get(user, 0),
+            "devices": sorted(devs),
+            "count": len(devs),
+            "kicked_until": k.get("until"),
+            "kicked": bool(k),
+            "winner": k.get("winner"),
+            "blocked": [b.get("ip") for b in k.get("blocked", [])],
+            "expired": user in state.get("expired", {}),
+            "expired_at": (state.get("expired", {}).get(user) or {}).get("since"),
+            "expires_at": expiry_all.get(user),
+            "over": bool(limits.get(user, 0) > 0 and len(devs) > limits.get(user, 0)),
+        })
+    return {"server_time": now, "enforce": ENFORCE, "interval": INTERVAL,
+            "active_window": ACTIVE, "cooldown": COOLDOWN,
+            "clients": clients,
+            "events": state["events"][-40:][::-1]}
+
+
+def cmd_report():
+    p = status_payload()
+    print(f"{'client':14} {'limit':>5} {'devices':>7}  state")
+    for c in p["clients"]:
+        flag = "KICKED" if c["kicked"] else ("OVER" if c["over"] else "ok")
+        print(f"{c['username'][:14]:14} {c['limit']:>5} {c['count']:>7}  {flag} {','.join(c['devices'])}")
+    if p["events"]:
+        print("\nrecent events:")
+        for e in p["events"][:10]:
+            print(f"  {iso(e['at'])} {e['action']:7} {e['user']:12} {e['count']}/{e['limit']} "
+                  f"{','.join(e['ips'])} for {e.get('seconds', '?')}s")
+
+
+def cmd_replay(path, step):
+    """Offline test: run the real detection/enforcement logic over a captured journal,
+    with iptables/kick side effects emulated. Prints every cut that would happen."""
+    events = []
+    for raw in open(path):
+        if "Client connected" not in raw and "Client disconnected" not in raw:
+            continue
+        ts = parse_ts(raw, None)
+        if ts is not None:
+            events.append((ts, raw.rstrip("\n")))
+    if not events:
+        print("replay: no session events in file")
+        return
+    limits = read_limits()
+    state = {"cursor": 0, "sessions": {}, "devices": {}, "counters": {}, "kicks": {},
+             "events": [], "over_since": {}, "ipmap": {}, "version": 2}
+    print(f"replay: {len(events)} session events, step={step}s, HOLD={HOLD}s, limits={limits}")
+    i, t, end = 0, events[0][0], events[-1][0]
+    kicks = 0
+    while t <= end:
+        batch = []
+        while i < len(events) and events[i][0] <= t:
+            batch.append(events[i])
+            i += 1
+        if batch:
+            apply_lines(state, batch, t)
+        active_all = all_active_devices(state, t)
+        for user in sorted(set(list(active_all) + list(state["kicks"]))):
+            limit = limits.get(user, 0)
+            devs = active_all.get(user, {})
+            k = state["kicks"].get(user)
+            if k and k.get("winner") not in devs:
+                del state["kicks"][user]
+                k = None
+                print(f"  [{iso(t)}] release {user} (first device left - slot free)")
+            if limit <= 0 or len(devs) <= limit:
+                state["over_since"].pop(user, None)
+                continue
+            if k:
+                continue
+            first_over = state["over_since"].setdefault(user, t)
+            if t - first_over < HOLD:
+                continue
+            ordered = sorted(devs.values(), key=lambda d: (d["opened"] or 0, d["ip"]))
+            winners, losers = ordered[:limit], ordered[limit:]
+            winner_ips = {d["ip"] for d in winners}
+            state["kicks"][user] = {"winner": sorted(winner_ips)[0] if winner_ips else None,
+                                    "blocked": [{"ip": d["ip"]} for d in losers], "since": t}
+            state["events"].append({"at": t, "user": user, "limit": limit, "count": len(devs),
+                                    "action": "blocked_new_device", "ips": [d["ip"] for d in losers]})
+            print(f"  [{iso(t)}] BLOCK {user}: kept {', '.join(sorted(winner_ips))} online, "
+                  f"refused {', '.join(d['ip'] for d in losers)} (limit {limit})")
+            for d in losers:
+                for key in [kk for kk, s2 in state["sessions"].items()
+                            if s2.get("ip") == d["ip"] and s2.get("user") == user]:
+                    state["sessions"].pop(key, None)
+        t += step
+    print(f"replay done: {kicks} cut(s)")
+
+
+def main():
+    args = sys.argv[1:]
+    mode = args[0] if args else "status"
+    if mode == "daemon":
+        print(f"udp-connlimit daemon: unit={UNIT} port={PORT} interval={INTERVAL}s active={ACTIVE}s "
+              f"cooldown={COOLDOWN}s enforce={ENFORCE}", flush=True)
+        while True:
+            try:
+                tick()
+            except Exception as e:
+                print("tick error:", e, flush=True)
+            time.sleep(INTERVAL)
+    elif mode == "tick":
+        s = tick()
+        for k in s["kicks"]:
+            pass
+    elif mode == "status":
+        print(json.dumps(status_payload(), indent=1) if "--json" in args else json.dumps(status_payload()))
+    elif mode == "report":
+        cmd_report()
+    elif mode == "clear":
+        if len(args) < 2:
+            print("usage: udp-connlimit clear <user>")
+            return 2
+        user = args[1]
+        del_kick(user)
+        st = load_state()
+        st["kicks"].pop(user, None)
+        save_state(st)
+        print("cleared", user)
+    elif mode == "replay":
+        cmd_replay(args[1], int(args[2]) if len(args) > 2 else 10)
+    else:
+        print(__doc__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

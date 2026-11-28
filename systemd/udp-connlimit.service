@@ -1,0 +1,19 @@
+[Unit]
+Description=UDP-Custom per-account device + time limiter
+After=network-online.target udp-custom.service
+Wants=udp-custom.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/udp-connlimit daemon
+Restart=always
+RestartSec=3
+Environment=UDPCL_INTERVAL=5
+Environment=UDPCL_ENFORCE=1
+Environment=UDPCL_HOLD=8
+Environment=UDPCL_ACTIVE=180
+Environment=UDPCL_POLICY=first-wins
+Environment=UDPCL_ENFORCE_EXPIRY=1
+
+[Install]
+WantedBy=multi-user.target
