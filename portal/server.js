@@ -11,6 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', true);   // correct protocol/host behind a reverse proxy
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -1972,6 +1973,14 @@ const SETUP_DIR = path.join(__dirname, 'setup');
 const PORTAL_PUBKEY_FILE = path.join(__dirname, 'keys/udp_portal_key.pub');
 const LINK_TTL_MS = 24 * 60 * 60 * 1000;
 
+// Where this portal is reachable from outside (config override, else the request itself).
+function publicBase(req) {
+  const configured = String(cfg('public_url', 'PORTAL_PUBLIC_URL', ''));
+  if (configured) return configured.replace(/\/$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  return `${proto}://${req.headers.host}`;
+}
+
 function sendSetupFile(res, file, name, type) {
   if (!fs.existsSync(file)) return res.status(404).json({ ok: false, error: `missing on the portal: ${name}` });
   res.setHeader('Content-Type', type || 'application/octet-stream');
@@ -2005,7 +2014,7 @@ app.post('/api/servers/link', (req, res) => {
   reg.pending = (reg.pending || []).filter(p => p.expires_at > Date.now());
   reg.pending.push(entry);
   writeRegistryRaw(reg);
-  const portal = (req.body && req.body.portal) || `https://${req.headers.host}`;
+  const portal = (req.body && req.body.portal) || publicBase(req);
   const command = `curl -fsSL '${portal}/api/setup/install.sh' | PORTAL_URL='${portal}' ENROLL_TOKEN='${token}' SERVER_NAME='${name.replace(/'/g, "")}' bash`;
   res.json({ ok: true, token, name, expires_at: entry.expires_at, command, portal });
 });
@@ -2045,7 +2054,7 @@ app.post('/api/servers/enroll', (req, res) => {
   reg.pending = reg.pending.filter(p => p.token !== token);
   writeRegistryRaw(reg);
   console.log(`[servers] enrolled ${id} ${entry.host} (${entry.name})`);
-  res.json({ ok: true, id, name: entry.name, portal: `https://${req.headers.host}` });
+  res.json({ ok: true, id, name: entry.name, portal: publicBase(req) });
 });
 
 // Cancel every unused install command.
