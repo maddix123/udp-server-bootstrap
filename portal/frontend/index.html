@@ -1,0 +1,1536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="portal-build" content="2026-11-28-fastlist">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UDP Custom Admin Portal</title>
+  <style>
+    :root {
+      --primary: #4f46e5;
+      --primary-dark: #3730a3;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --bg: #0b0f19;
+      --card: #151d30;
+      --card-hover: #1e2942;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --border: #24314f;
+      --input-bg: #0b0f19;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    .navbar {
+      background: var(--card);
+      padding: 16px 24px;
+      border-radius: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      border: 1px solid var(--border);
+    }
+
+    .navbar h2 {
+      font-size: 1.5rem;
+      background: linear-gradient(135deg, #4f46e5, #10b981);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .dashboard-grid {
+      display: grid;
+      grid-template-columns: 1fr 2fr;
+      gap: 20px;
+    }
+
+    @media (max-width: 900px) {
+      .dashboard-grid { grid-template-columns: 1fr; }
+    }
+
+    .section {
+      background: var(--card);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 24px;
+      border: 1px solid var(--border);
+    }
+
+    .section h2 {
+      margin-bottom: 16px;
+      font-size: 1.25rem;
+      color: var(--text);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+
+    .form-group {
+      margin-bottom: 14px;
+    }
+
+    .form-group label {
+      display: block;
+      margin-bottom: 6px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    .form-group input, .form-group select, .form-group textarea {
+      width: 100%;
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--input-bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    .btn {
+      padding: 10px 20px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .btn-primary { background: var(--primary); color: white; width: 100%; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-secondary { background: var(--card-hover); color: var(--text); }
+    .btn-danger { background: var(--danger); color: white; }
+    .btn-sm { padding: 6px 12px; font-size: 12px; border-radius: 6px; }
+
+    .user-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .user-item {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .status-badge {
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .status-active { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .status-blocked { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .status-expired { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.85);
+      display: none;
+      justify-content: center;
+      align-items: center;
+      z-index: 1000;
+      padding: 20px;
+    }
+    .modal-overlay.active { display: flex; }
+    .modal {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 24px;
+      width: 100%;
+      max-width: 400px;
+      border: 1px solid var(--border);
+    }
+
+    /* Toasts */
+    .toast-container {
+      position: fixed;
+      top: 20px; right: 20px;
+      z-index: 2000;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toast {
+      background: var(--card);
+      border-radius: 10px;
+      padding: 14px 20px;
+      min-width: 250px;
+      border-left: 4px solid var(--primary);
+      animation: slideIn 0.3s ease;
+      font-size: 13px;
+    }
+    .toast.success { border-left-color: var(--success); }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.info { border-left-color: var(--warning); }
+
+    @keyframes slideIn {
+      from { transform: translateX(100%); opacity: 0; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+    .empty-state { text-align: center; padding: 40px 0; color: var(--text-muted); }
+    .empty-state .icon { font-size: 2.5rem; margin-bottom: 12px; }
+    .coins-badge {
+      background: var(--warning);
+      color: #000;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-weight: 700;
+      font-size: 13px;
+    }
+  </style>
+
+<style id="maddix-drawer-style">
+  .maddix-menu-btn{position:fixed;left:14px;top:14px;z-index:3001;background:#4f46e5;color:#fff;border:0;border-radius:12px;padding:10px 14px;font-weight:800;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+  .maddix-drawer-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:2998}
+  .maddix-drawer-overlay.open{display:block}
+  .maddix-drawer{position:fixed;top:0;left:-330px;width:min(320px,86vw);height:100vh;background:#111827;border-right:1px solid #334155;z-index:2999;transition:left .22s ease;overflow:auto;padding:22px 14px;box-shadow:8px 0 34px rgba(0,0,0,.45)}
+  .maddix-drawer.open{left:0}
+  .maddix-drawer h3{margin:8px 8px 16px;color:#fff;font-size:1.15rem}
+  .maddix-drawer button{display:block;width:100%;text-align:left;margin:7px 0;padding:12px 14px;border-radius:12px;background:#0b0f19;color:#e5e7eb;border:1px solid #24314f;font-weight:700}
+  .maddix-drawer button.active{background:#4f46e5;border-color:#4f46e5;color:#fff}
+  .maddix-drawer .close-drawer{background:#1f2937;text-align:center;margin-bottom:14px}
+  body.maddix-section-mode .dashboard-grid{display:block!important}
+  body.maddix-section-mode .dashboard-grid>div{display:block!important}
+  body.maddix-section-mode .section[data-portal-section]{display:none!important}
+  body.maddix-section-mode .section[data-portal-section].active{display:block!important}
+  body.maddix-section-mode .section[data-portal-section].active{animation:maddixFade .16s ease}
+  @keyframes maddixFade{from{opacity:.35;transform:translateY(6px)}to{opacity:1;transform:none}}
+  @media(max-width:700px){.maddix-menu-btn{top:10px;left:10px;padding:9px 12px}.navbar{padding-left:62px!important}}
+</style>
+
+</head>
+<body>
+
+<button type="button" class="maddix-menu-btn" onclick="maddixOpenDrawer()">☰ Menu</button>
+<div id="maddixDrawerOverlay" class="maddix-drawer-overlay" onclick="maddixCloseDrawer()"></div>
+<aside id="maddixDrawer" class="maddix-drawer" aria-label="Portal navigation">
+  <button type="button" class="close-drawer" onclick="maddixCloseDrawer()">✕ Close</button>
+  <h3>UDP Portal</h3>
+  <div id="maddixDrawerItems"></div>
+</aside>
+
+  <div class="container">
+    <nav class="navbar">
+      <h2>🌐 <span id="brand-name">UDP Web Portal</span></h2>
+      <div style="display: flex; gap: 12px; align-items: center;">
+        <button class="btn btn-secondary btn-sm" onclick="sendTestEmail()" style="background: rgba(79, 70, 229, 0.2); border: 1px solid var(--primary); color: #fff;">📧 Send Test Email</button>
+        <span class="coins-badge" style="background: var(--success); color: black;">Active Port 200</span><a class="btn btn-secondary btn-sm" href="/logout">Logout</a>
+      </div>
+    </nav>
+
+    <div class="section" id="servers-section" style="margin-bottom:24px; border:2px solid var(--primary);">
+      <h2>🖧 Servers &amp; Deployment</h2>
+      <p style="color:var(--text-muted);font-size:13px;margin-bottom:14px;">
+        Every server below is managed over SSH by this portal. Deploy a brand-new VPS and it registers itself here — no manual editing of the server list.
+      </p>
+      <div id="servers-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;">
+        <div class="empty-state" style="padding:16px 0;grid-column:1/-1;"><p>Loading servers&hellip;</p></div>
+      </div>
+      <div id="servers-pending" style="margin-top:12px;"></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+        <button type="button" class="btn btn-primary" onclick="openLinkServer()">➕ Link a new server</button>
+        <button type="button" class="btn btn-secondary" onclick="loadServersSection(true)">🔄 Refresh status</button>
+      </div>
+    </div>
+
+        <div class="section" id="android-inapp-ads" style="margin-bottom:24px; border:2px solid var(--warning);">
+          <h2>🖼️ In-App Advertising</h2>
+          <p style="color:var(--text-muted);font-size:13px;margin-bottom:14px;">Send an in-app advert with image/video URL, action link, close/open buttons, and frequency cap.</p>
+          <form id="app-ad-form" onsubmit="sendInAppAd(event)">
+            <input type="hidden" id="ad-edit-id" value="">
+            <div class="form-group"><label>Ad Title</label><input type="text" id="ad-title" value="Portal advert"></div>
+            <div class="form-group"><label>Ad Message</label><textarea id="ad-message" rows="3" required placeholder="Advert text shown inside the app..."></textarea></div>
+            <div class="form-group"><label>Picture or Video URL</label><input type="text" id="ad-media-url" placeholder="https://example.com/banner.jpg or video.mp4"></div>
+            <div class="form-group"><label>Media Type</label><select id="ad-media-type"><option value="image">Image</option><option value="video">Video</option></select></div>
+            <div class="form-group"><label>Open Link URL</label><input type="text" id="ad-link-url" placeholder="https://..."></div>
+            <div class="form-group"><label>Open Button Text</label><input type="text" id="ad-button-text" value="Open"></div>
+            <div class="form-group"><label>Show how many times?</label><input type="number" id="ad-frequency-count" value="1" min="1" max="50"></div>
+            <div class="form-group"><label>Frequency Period</label><select id="ad-frequency-period"><option value="day">Per day</option><option value="week">Per week</option><option value="month">Per month</option></select></div>
+            <div class="form-group"><label>Show advert when?</label><select id="ad-trigger">
+              <option value="any">Any eligible time</option>
+              <option value="launch">App launch</option>
+              <option value="reopen">App reopen / return to app</option>
+              <option value="connect">After successful connection</option>
+              <option value="disconnect">After disconnection</option>
+              <option value="periodic">Periodic background check</option>
+            </select></div>
+            <div class="form-group"><label>Expires At (optional)</label><input type="text" id="ad-expires" placeholder="2026-12-31"></div>
+            <button type="submit" class="btn btn-primary">🚀 Send In-App Advert</button>
+          </form>
+          <button class="btn btn-secondary" style="margin-top:10px" onclick="clearInAppAds()">Clear In-App Ads</button>
+          <div style="margin-top:16px"><h3>Current In-App Ads</h3><div id="app-ads-list" style="font-size:12px;color:var(--text-muted)">No ads yet</div></div>
+        </div>
+
+        <div class="section" id="android-app-control" style="margin-bottom:24px; border:2px solid var(--primary);">
+      <h2>📲 Android App Control</h2>
+      <div id="app-control-summary" style="color: var(--text-muted); font-size: 13px; margin-bottom: 12px;">Loading app control...</div>
+
+      <form id="app-version-form" onsubmit="saveAppVersion(event)">
+        <div class="form-group"><label>Latest Version Code</label><input type="number" id="app-version-code" value="14"></div>
+        <div class="form-group"><label>Latest Version Name</label><input type="text" id="app-version-name" value="1.5.1"></div>
+        <div class="form-group"><label>APK Update URL</label><input type="text" id="app-apk-url" placeholder="https://..."></div>
+        <div class="form-group"><label>Release Notes</label><textarea id="app-release-notes" rows="3"></textarea></div>
+        <button type="submit" class="btn btn-primary">💾 Save App Update Settings</button>
+      </form>
+
+      <hr style="border-color: var(--border); margin: 18px 0;">
+
+      <form id="app-push-form" onsubmit="sendAppNotification(event)">
+            <input type="hidden" id="push-edit-id" value="">
+        <div class="form-group"><label>Push Notification Title</label><input type="text" id="push-title" value="Portal notice"></div>
+        <div class="form-group"><label>Push Notification Message</label><textarea id="push-message" rows="3" required placeholder="Type the message clients should receive in the Android app..."></textarea></div>
+        <div class="form-group"><label>Expires At (optional)</label><input type="text" id="push-expires" placeholder="2026-12-31"></div>
+        <button type="submit" class="btn btn-primary">📣 Push Notification To App</button>
+      </form>
+
+      <button class="btn btn-secondary" style="margin-top:10px" onclick="clearAppNotifications()">Clear App Notifications</button>
+
+          <div style="margin-top:16px">
+            <h3>Current Push Notifications</h3>
+            <div id="app-notifications-list" style="font-size:12px;color:var(--text-muted)">No notifications yet</div>
+          </div>
+
+      <div style="margin-top:16px"><h3>App Clients</h3><div id="app-clients-list" style="font-size:12px;color:var(--text-muted)">No clients yet</div></div>
+    </div>
+
+    <div class="dashboard-grid">
+      <!-- LEFT: Forms & Settings -->
+      <div>
+        <!-- Create Account -->
+        <div class="section">
+          <h2>Create User Account</h2>
+          <form id="create-user-form" onsubmit="createUser(event)">
+            <div class="form-group">
+              <label>Username</label>
+              <input type="text" id="reg-username" required placeholder="maddix_client">
+            </div>
+            <div class="form-group">
+              <label>Password</label>
+              <input type="text" id="reg-password" required placeholder="maddix123">
+            </div>
+            <div class="form-group">
+              <label>Duration Limit (e.g. 30d, 12h, 45m)</label>
+              <input type="text" id="reg-duration" required placeholder="30d">
+            </div>
+            <div class="form-group">
+              <label>Connection Limit</label>
+              <input type="number" id="reg-limit" required value="1" min="0" title="Devices allowed at the same time (0 = unlimited)">
+            </div>
+            <div class="form-group">
+              <label>Client Email (Optional - For Auto Reminders & Welcome Message)</label>
+              <input type="email" id="reg-email" placeholder="client@gmail.com">
+            </div>
+            <div class="form-group">
+              <label>Client Phone (Optional)</label>
+              <input type="text" id="reg-phone" placeholder="+2567...">
+            </div>
+            <div class="form-group">
+              <label>🌍 Assign To Server</label>
+              <select id="reg-server"></select>
+            </div>
+            <button type="submit" class="btn btn-primary" style="margin-top: 8px;">Create UDP Account</button>
+          </form>
+        </div>
+
+        <!-- 📢 BROADCAST MESSAGE CENTER -->
+        <div class="section">
+          <h2>Email Broadcast Center</h2>
+          <form id="broadcast-form" onsubmit="sendBroadcast(event)">
+            <div class="form-group">
+              <label>Subject / Title</label>
+              <input type="text" id="broad-subject" required placeholder="e.g. Important System Maintenance Notice">
+            </div>
+            <div class="form-group">
+              <label>Message Content</label>
+              <textarea id="broad-msg" rows="5" required placeholder="Type your important announcement or message to be sent to all your clients..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" style="background: var(--success);">📢 Broadcast Announcement</button>
+          </form>
+        </div>
+
+        <!-- Custom Portal Settings -->
+        <div class="section">
+          <h2>Portal Settings Center</h2>
+          <form id="settings-form" onsubmit="saveSettings(event)">
+            <div class="form-group">
+              <label>Custom Welcome Email Message</label>
+              <textarea id="settings-welcome-msg" rows="5" required placeholder="Enter the customizable greeting message here..."></textarea>
+              <small style="color: var(--text-muted); font-size: 11px; margin-top: 4px; display: block;">This welcome text will automatically be sent to clients the moment they are created!</small>
+            </div>
+            <button type="submit" class="btn btn-primary" style="background: var(--warning); color: black;">Save Portal Settings</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- RIGHT: Users List -->
+      <div>
+        <div class="section" id="clients-section">
+          <h2>Registered Client Tunnels</h2>
+          <div id="servers-strip" style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px;"></div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 14px;">
+            <div class="form-group" style="flex:1 1 260px;margin:0;">
+              <label>🔍 Search client</label>
+              <input type="text" id="users-search" placeholder="Search username, password, email or phone..." oninput="renderUsers()" autocomplete="off">
+            </div>
+            <div class="form-group" style="flex:1 1 200px;margin:0;">
+              <label>Filter by server</label>
+              <select id="users-server-filter" onchange="renderUsers()"><option value="all">All servers</option></select>
+            </div>
+            <div class="form-group" style="flex:1 1 190px;margin:0;">
+              <label>Sort by</label>
+              <select id="users-sort" onchange="renderUsers()">
+                <option value="days_asc" selected>Fewest days left first</option>
+                <option value="days_desc">Most days left first</option>
+                <option value="name_asc">Username (A–Z)</option>
+                <option value="expiry_date">Expiry date (oldest first)</option>
+                <option value="server">Server</option>
+              </select>
+            </div>
+            <div class="form-group" style="flex:0 0 auto;margin:0;display:flex;align-items:flex-end;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="clearUserSearch()" style="height:42px;white-space:nowrap;">Clear</button>
+            </div>
+          </div>
+          <div id="users-search-summary" style="font-size:12px;color:var(--text-muted);margin:-6px 0 12px;"></div>
+          <div class="user-list" id="users-container">
+            <div class="empty-state">
+              <div class="icon">⏳</div>
+              <p>Loading clients from your servers&hellip;</p>
+              <p style="font-size:12px;color:var(--text-muted)">This normally takes a few seconds.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LINK NEW SERVER MODAL -->
+  <div class="modal-overlay" id="link-server-modal">
+    <div class="modal" style="max-width:780px;">
+      <h3 style="margin-bottom:8px;">➕ Link a new server</h3>
+      <p style="color:var(--text-muted);font-size:13px;margin-bottom:16px;">
+        On a <strong>fresh Ubuntu 20.04 / 22.04 / 24.04 VPS</strong>, log in as root and paste the command below.
+        It installs the tunnel, the agent, the device &amp; time limiter, opens the UDP port, authorises this portal's
+        SSH key and registers the box here. Takes 2–4 minutes.
+      </p>
+      <div class="form-group">
+        <label>Server name (shown in this portal)</label>
+        <input type="text" id="link-server-name" placeholder="e.g. Server 3 (US East)" autocomplete="off">
+      </div>
+      <button type="button" class="btn btn-primary" onclick="createLinkToken()" id="link-generate-btn">Generate install command</button>
+      <div id="link-cmd-wrap" style="display:none;margin-top:16px;">
+        <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:6px;">Run this on the new server</label>
+        <textarea id="link-cmd" readonly rows="4" spellcheck="false"
+          style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.5;background:#0b1020;color:#a5f3fc;border:1px solid var(--border);border-radius:8px;padding:12px;resize:vertical;"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="copyLinkCmd()">📋 Copy command</button>
+          <span id="link-expiry" style="font-size:12px;color:var(--text-muted);align-self:center;"></span>
+        </div>
+        <div id="link-status" style="margin-top:14px;font-size:13px;color:var(--warning);">⏳ Waiting for the new server to call home…</div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:16px;">
+        <button type="button" class="btn btn-secondary" onclick="closeLinkServer()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RENEW MODAL -->
+  <div class="modal-overlay" id="renew-modal">
+    <div class="modal">
+      <h3 style="margin-bottom: 8px;">Renew User Account</h3>
+      <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 18px;">Enter new high-precision duration for <strong id="renew-username-title">-</strong></p>
+      
+      <form id="renew-form" onsubmit="submitRenew(event)">
+        <input type="hidden" id="renew-username">
+        <div class="form-group">
+          <label>🌍 Server</label>
+          <select id="renew-server"></select>
+        </div>
+        <div class="form-group">
+          <label>New Duration (e.g. 30d, 12h, 45m)</label>
+          <input type="text" id="renew-duration" required placeholder="30d">
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('renew-modal')">Cancel</button>
+          <button type="submit" class="btn btn-primary" style="background: var(--success);">Renew Account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- EDIT DETAILS MODAL -->
+  <div class="modal-overlay" id="edit-modal">
+    <div class="modal">
+      <h3 style="margin-bottom: 8px;">Edit Client Details</h3>
+      <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 18px;">Modify contact details for <strong id="edit-username-title">-</strong></p>
+      
+      <form id="edit-form" onsubmit="submitEdit(event)">
+        <input type="hidden" id="edit-username">
+        <input type="hidden" id="edit-server-current" value="local">
+        <div class="form-group">
+          <label>🌍 Assigned Server</label>
+          <select id="edit-server"></select>
+        </div>
+        <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="edit-move-chk" style="width:auto;margin:0;">
+          <label for="edit-move-chk" style="margin:0;font-size:12px;">Move client to the selected server (keeps password + remaining days)</label>
+        </div>
+        <div class="form-group">
+          <label>Client Email (Optional)</label>
+          <input type="email" id="edit-email" placeholder="client@gmail.com">
+        </div>
+        <div class="form-group">
+          <label>Client Phone (Optional)</label>
+          <input type="text" id="edit-phone" placeholder="+2567...">
+        </div>
+        <div class="form-group">
+          <label>👥 Devices allowed at the same time</label>
+          <input type="number" id="edit-limit" min="0" step="1" placeholder="1">
+          <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">1 = one device. If a 2nd device connects, both are disconnected. 0 = unlimited.</div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('edit-modal')">Cancel</button>
+          <button type="submit" class="btn btn-primary" style="background: var(--success);">Save Details</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script>
+    const API_URL = '';
+    let allUsers = []; // global caching to prevent any quote parsing errors
+
+    document.addEventListener('DOMContentLoaded', () => {
+      fetch('/api/brand').then(r => r.json()).then(d => {
+        if (d && d.name) {
+          document.title = d.name + ' — Web Portal';
+          const el = document.getElementById('brand-name'); if (el) el.textContent = d.name;
+        }
+      }).catch(() => {});
+      loadUsers();
+      loadServersSection(false);
+      loadSettings();
+      loadAppControl();
+    });
+
+    async function loadSettings() {
+      try {
+        const res = await fetch(`${API_URL}/api/settings`);
+        const data = await res.json();
+        if (data.welcomeMessage) {
+          document.getElementById('settings-welcome-msg').value = data.welcomeMessage;
+        }
+      } catch (err) {
+        console.error('Failed to load settings:', err);
+      }
+    }
+
+    async function saveSettings(e) {
+      e.preventDefault();
+      const welcomeMessage = document.getElementById('settings-welcome-msg').value.trim();
+
+      try {
+        const res = await fetch(`${API_URL}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ welcomeMessage })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+
+        showToast('success', 'Settings Saved', 'Custom welcome message saved successfully!');
+      } catch (err) {
+        showToast('error', 'Failed to Save', err.message);
+      }
+    }
+
+    let allServers = [];
+    let USAGE = {};     // serverId -> username -> { day_bytes, total_bytes }
+    let DEVICES = {};   // serverId -> username -> { count, limit, kicked, kicked_until, over }
+    let DEVICE_EVENTS = [];
+
+    async function loadDevices() {
+      const online = allServers.filter(s => s.enabled !== false && s.status === 'online');
+      DEVICES = {}; DEVICE_EVENTS = [];
+      await Promise.all(online.map(async (s) => {
+        try {
+          const r = await fetch(`${API_URL}/api/devices?server=${encodeURIComponent(s.id)}`, { cache: 'no-store' });
+          const d = await r.json();
+          const map = {};
+          (d.clients || []).forEach(c => { map[c.username] = c; });
+          DEVICES[s.id] = map;
+          if (Array.isArray(d.events)) DEVICE_EVENTS = DEVICE_EVENTS.concat(d.events.map(e => Object.assign({ serverId: s.id }, e)));
+        } catch (e) { DEVICES[s.id] = {}; }
+      }));
+      renderUsers();
+    }
+
+    function fmtBytes(b) {
+      b = Number(b) || 0;
+      if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+      if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+      if (b >= 1024) return (b / 1024).toFixed(0) + ' KB';
+      return b + ' B';
+    }
+
+    function saveUsersCache(users, servers) {
+      try { localStorage.setItem('udp_users_cache', JSON.stringify({ t: Date.now(), u: users, s: servers })); } catch (e) {}
+    }
+    function readUsersCache() {
+      try {
+        const c = JSON.parse(localStorage.getItem('udp_users_cache') || 'null');
+        if (c && Array.isArray(c.u)) return c;
+      } catch (e) {}
+      return null;
+    }
+    function setListNote(html) {
+      const el = document.getElementById('users-search-summary');
+      if (el) el.innerHTML = html;
+    }
+
+    async function loadUsage() {
+      const online = allServers.filter(s => s.enabled !== false && s.status === 'online');
+      await Promise.all(online.map(async (s) => {
+        try {
+          const r = await fetch(`${API_URL}/api/usage?server=${encodeURIComponent(s.id)}`, { cache: 'no-store' });
+          const d = await r.json();
+          const map = {};
+          (d.clients || []).forEach(c => { map[c.username] = c; });
+          USAGE[s.id] = map;
+        } catch (e) { USAGE[s.id] = {}; }
+      }));
+    }
+
+    async function fetchUsersOnce() {
+      const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 45000) : null;
+      try {
+        const res = await fetch(`${API_URL}/api/users/all`, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        if (!d || !Array.isArray(d.users)) throw new Error(d && d.error ? d.error : 'Malformed response');
+        return d;
+      } finally { if (timer) clearTimeout(timer); }
+    }
+
+    let usersLoading = false;
+
+    async function loadUsers() {
+      if (usersLoading) return;
+      usersLoading = true;
+      const container = document.getElementById('users-container');
+
+      // 1. Instant paint from the last saved list, so the page is never blank.
+      if (!allUsers.length) {
+        const c = readUsersCache();
+        if (c) {
+          allUsers = c.u; allServers = c.s || [];
+          allUsers.forEach(u => { if (u.usage) (USAGE[u.serverId] = USAGE[u.serverId] || {})[u.username] = u.usage; });
+          populateServerSelects(); renderUsers();
+          setListNote('Showing the last saved list from ' + new Date(c.t).toLocaleTimeString() + ' &middot; refreshing&hellip;');
+        } else if (container) {
+          container.innerHTML = `<div class="empty-state"><div class="icon">&#8987;</div><p>Loading clients from your servers&hellip;</p><p style="font-size:12px;color:var(--text-muted)">This normally takes a few seconds.</p></div>`;
+        }
+      }
+
+      // 2. Fetch, with one automatic retry.
+      let data = null, lastErr = null;
+      for (let attempt = 1; attempt <= 2 && !data; attempt++) {
+        try { data = await fetchUsersOnce(); }
+        catch (e) {
+          lastErr = e;
+          if (attempt === 1) await new Promise(r => setTimeout(r, 1200));
+        }
+      }
+
+      if (!data) {
+        usersLoading = false;
+        if (allUsers.length) {
+          setListNote('<span style="color:var(--warning)">Could not refresh (' + (lastErr && lastErr.message || 'connection error') + '). Showing the list loaded earlier this session.</span> <a href="#" onclick="loadUsers();return false;" style="color:var(--primary)">Retry</a>');
+        } else if (container) {
+          container.innerHTML = `<div class="empty-state"><div class="icon">&#9888;&#65039;</div><p>Could not load the client list.</p><p style="font-size:12px;color:var(--danger)">${(lastErr && lastErr.message) || 'Connection error'}</p><button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="loadUsers()">Try again</button></div>`;
+        }
+        return;
+      }
+
+      allUsers = data.users || [];
+      allServers = data.servers || [];
+      saveUsersCache(allUsers, allServers);
+
+      // 3. Usage ships inside the same payload - no second round-trip needed.
+      USAGE = {};
+      let inline = false;
+      allServers.forEach(s => { if (s.status === 'online') { USAGE[s.id] = USAGE[s.id] || {}; inline = true; } });
+      allUsers.forEach(u => { if (u.usage) (USAGE[u.serverId] = USAGE[u.serverId] || {})[u.username] = u.usage; });
+
+      populateServerSelects();
+      renderUsers();
+      usersLoading = false;
+      loadDevices().catch(() => {});
+
+      if (!inline) {   // older payload / no inline usage: fall back to /api/usage
+        loadUsage().then(() => renderUsers()).catch(() => {});
+      }
+      setListNote(data.cached && data.age ? 'Updated ' + data.age + 's ago &middot; ' + allUsers.length + ' client(s)' : allUsers.length + ' client(s) across ' + allServers.filter(s => s.status === 'online').length + ' online server(s)');
+    }
+
+    function serverOptionsHtml(selectedId) {
+      return allServers.map(s => `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${s.name}${s.local ? ' (main)' : ' — ' + (s.host || '')}${s.status !== 'online' ? ' ⚠ ' + s.status : ''}</option>`).join('');
+    }
+
+    function populateServerSelects() {
+      ['reg-server', 'renew-server', 'edit-server'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = serverOptionsHtml(el.dataset.selected || 'local');
+      });
+      const filter = document.getElementById('users-server-filter');
+      if (filter) {
+        const cur = filter.value || 'all';
+        filter.innerHTML = '<option value="all">All servers</option>' + allServers.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+        filter.value = (cur === 'all' || allServers.some(s => s.id === cur)) ? cur : 'all';
+      }
+      const strip = document.getElementById('servers-strip');
+      if (strip) {
+        strip.innerHTML = allServers.map(s => {
+          const ok = s.status === 'online';
+          const col = ok ? 'var(--success)' : 'var(--danger)';
+          return `<div style="border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:12px;display:flex;align-items:center;gap:8px;">
+            <span style="width:8px;height:8px;border-radius:50%;background:${col};display:inline-block"></span>
+            <b>${s.name}</b><span style="color:var(--text-muted)">${s.host || ''}</span>
+            <span style="color:${col}">${ok ? (s.count != null ? s.count + ' clients' : 'online') : s.status}</span>
+          </div>`;
+        }).join('');
+      }
+    }
+
+    function clearUserSearch() {
+      const el = document.getElementById('users-search');
+      if (el) el.value = '';
+      renderUsers();
+    }
+
+    function renderUsers() {
+      const container = document.getElementById('users-container');
+      if (!container) return;
+      const filterEl = document.getElementById('users-server-filter');
+      const filter = filterEl ? filterEl.value : 'all';
+      const searchEl = document.getElementById('users-search');
+      const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+      const sortEl = document.getElementById('users-sort');
+      const sortMode = sortEl ? sortEl.value : 'days_asc';
+
+      let list = allUsers;
+      if (filter !== 'all') list = list.filter(u => u.serverId === filter);
+      if (q) {
+        list = list.filter(u =>
+          String(u.username || '').toLowerCase().includes(q) ||
+          String(u.password || '').toLowerCase().includes(q) ||
+          String(u.clientEmail || '').toLowerCase().includes(q) ||
+          String(u.clientPhone || '').toLowerCase().includes(q) ||
+          String(u.serverName || '').toLowerCase().includes(q)
+        );
+      }
+      const summaryEl = document.getElementById('users-search-summary');
+      if (summaryEl) {
+        summaryEl.textContent = q
+          ? `Showing ${list.length} of ${allUsers.length} client(s) matching “${q}”`
+          : '';
+      }
+
+      // ---- sorting: fewer days left -> top (expired users sort first) ----
+      const expiryKey = (u) => {
+        if (u.expTimestamp) return u.expTimestamp;
+        const ms = Date.parse(u.expDate);
+        return isNaN(ms) ? Number.MAX_SAFE_INTEGER : Math.floor(ms / 1000);
+      };
+      const cmp = {
+        days_asc:  (a, b) => expiryKey(a) - expiryKey(b),
+        days_desc: (a, b) => expiryKey(b) - expiryKey(a),
+        name_asc:  (a, b) => String(a.username || '').localeCompare(String(b.username || ''), undefined, { sensitivity: 'base' }),
+        expiry_date: (a, b) => expiryKey(a) - expiryKey(b),
+        server: (a, b) => {
+          const an = (allServers.find(s => s.id === a.serverId) || {}).name || a.serverId;
+          const bn = (allServers.find(s => s.id === b.serverId) || {}).name || b.serverId;
+          return String(an).localeCompare(String(bn)) || expiryKey(a) - expiryKey(b);
+        }
+      }[sortMode] || ((a, b) => expiryKey(a) - expiryKey(b));
+
+      const sorted = list.slice().sort(cmp);
+
+      if (sorted.length === 0) {
+        container.innerHTML = `<div class="empty-state"><div class="icon">${q ? '🔍' : '👤'}</div><p>${q ? `No clients match “${q}”${filter !== 'all' ? ' on this server' : ''}.` : `No client accounts${filter !== 'all' ? ' on this server' : ''} yet.`}</p></div>`;
+        return;
+      }
+
+      const userCard = (u, showServerBadge) => {
+        let badgeClass = 'status-active';
+        let badgeText = u.remaining || 'Active';
+        if (u.isExpired) { badgeClass = 'status-expired'; badgeText = 'Expired'; }
+        else if (u.isBlocked) { badgeClass = 'status-blocked'; badgeText = 'Blocked'; }
+
+        const profileLine = `${u.serverHost}:1-65535@${u.username}:${u.password}`;
+        const detailsLine = (u.clientEmail || u.clientPhone)
+          ? `<div style="font-size: 11px; color: var(--warning); margin-top: 4px;">📩 ${u.clientEmail || 'N/A'} | ${u.clientPhone || 'N/A'}</div>`
+          : '';
+        // Per-client bytes come from udp-usage (IP -> username mapping + iptables accounting chains).
+        const srvUsage = USAGE[u.serverId];
+        const uUsage = srvUsage ? srvUsage[u.username] : null;
+        const dataLine = !srvUsage
+          ? `<div style="font-size: 11px; color: var(--warning); margin-top: 4px;">📊 Usage: server offline</div>`
+          : `<div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">📊 Today: <strong>${fmtBytes(uUsage ? uUsage.day_bytes : 0)}</strong> &nbsp;·&nbsp; Lifetime: <strong>${fmtBytes(uUsage ? uUsage.total_bytes : 0)}</strong></div>`;
+        const dv = (DEVICES[u.serverId] || {})[u.username];
+        let deviceLine = '';
+        if (dv) {
+          const lim = Number(dv.limit) || 0;
+          const cnt = Number(dv.count) || 0;
+          const overColor = (lim > 0 && cnt > lim) || dv.kicked ? 'var(--danger)' : 'var(--text-muted)';
+          const blockedN = Array.isArray(dv.blocked) ? dv.blocked.length : 0;
+          let extra = '';
+          if (blockedN) {
+            extra = ` &nbsp;·&nbsp; <strong style="color:var(--danger)">🔒 ${blockedN} more device${blockedN > 1 ? 's' : ''} refused — this one keeps the slot</strong>`;
+          } else if (dv.kicked && dv.kicked_until) {
+            const left = Math.max(0, Math.round(dv.kicked_until - Math.floor(Date.now() / 1000)));
+            extra = ` &nbsp;·&nbsp; <strong style="color:var(--danger)">🔒 cut off — back in ${left}s</strong>`;
+          } else if (lim > 0 && cnt > lim) {
+            extra = ' &nbsp;·&nbsp; <strong style="color:var(--danger)">⚠ over limit</strong>';
+          }
+          deviceLine = `<div style="font-size: 11px; color: ${overColor}; margin-top: 4px;">👥 Devices: <strong>${cnt}/${lim > 0 ? lim : '∞'}</strong> online${extra}</div>`;
+        }
+        let expiryLine = '';
+        if (dv && dv.expires_at) {
+          const leftS = dv.expires_at - Math.floor(Date.now() / 1000);
+          if (leftS <= 0) {
+            expiryLine = `<div style="font-size: 11px; color: var(--danger); margin-top: 4px;">⏳ Time is up — device locked, cannot connect until renewed</div>`;
+          } else if (leftS < 86400) {
+            const hrs = Math.max(1, Math.round(leftS / 3600));
+            expiryLine = `<div style="font-size: 11px; color: var(--warning); margin-top: 4px;">⌛ Time left: ${hrs}h</div>`;
+          }
+        }
+        const srvBadge = showServerBadge
+          ? `<span style="font-size:10px;border:1px solid var(--border);border-radius:999px;padding:2px 8px;color:var(--text-muted);margin-left:6px;vertical-align:middle;">🌍 ${u.serverName}</span>`
+          : '';
+
+        return `
+            <div class="user-item" style="flex-direction: column; align-items: stretch; gap: 14px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                <div>
+                  <div style="font-weight: 700; font-size: 15px;">${u.username} <span style="font-size: 11px; color: var(--text-muted); font-weight: normal;">(Limit: ${u.limit})</span>${srvBadge}</div>
+                  <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Pass: <strong>${u.password}</strong> | Expiry: ${u.expDate}</div>
+                  ${detailsLine}
+                  ${dataLine}
+                  ${deviceLine}
+                  ${expiryLine}
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <span class="status-badge ${badgeClass}">${badgeText}</span>
+                  <button class="btn btn-secondary btn-sm" onclick="openRenewModal('${u.username}','${u.serverId}')">Renew</button>
+                  <button class="btn btn-secondary btn-sm" onclick="openEditModal('${u.username}','${u.serverId}')" style="background: rgba(79, 70, 229, 0.15); border: 1px solid var(--primary); color: #fff;">Edit</button>
+                  <button class="btn btn-secondary btn-sm" onclick="toggleBlock('${u.username}','${u.serverId}')" style="background: ${u.isBlocked ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)'}; color: ${u.isBlocked ? 'var(--success)' : 'var(--warning)'}; border: none;">
+                    ${u.isBlocked ? 'Unlock' : 'Block'}
+                  </button>
+                  <button class="btn btn-danger btn-sm" onclick="deleteUser('${u.username}','${u.serverId}')">×</button>
+                </div>
+              </div>
+
+              <div style="background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; font-family: monospace; font-size: 12px;">
+                <span style="color: var(--primary); word-break: break-all; overflow-wrap: break-word; flex-grow: 1; margin-right: 12px;" id="profile-${u.serverId}-${u.username}">${profileLine}</span>
+                <button class="btn btn-secondary btn-sm" onclick="copyProfileToClipboard('${u.serverId}','${u.username}')" style="padding: 4px 8px; font-size: 11px; background: var(--border);">📋 Copy</button>
+              </div>
+            </div>`;
+      };
+
+      const serverHeading = (sid, count) => {
+        const srv = allServers.find(s => s.id === sid) || { name: sid, host: '' };
+        return `<div style="margin-bottom: 6px;">
+            <div style="font-size: 13px; font-weight: 700; color: var(--primary); margin: 14px 0 8px; display:flex; align-items: center; gap: 8px;">
+              🌍 ${srv.name} <span style="font-weight:400; color: var(--text-muted); font-size:11px;">${srv.host || ''} · ${count} client(s)</span>
+            </div>`;
+      };
+
+      // "All servers" view keeps per-server grouping (each group sorted).
+      // A specific-server filter flattens into one urgency-sorted list.
+      if (filter === 'all') {
+        const groups = {};
+        sorted.forEach(u => { (groups[u.serverId] = groups[u.serverId] || []).push(u); });
+        const order = allServers.map(s => s.id).filter(id => groups[id]);
+        container.innerHTML = order.map(sid => serverHeading(sid, groups[sid].length) + groups[sid].map(u => userCard(u, false)).join('') + '</div>').join('');
+      } else {
+        container.innerHTML = sorted.map(u => userCard(u, true)).join('');
+      }
+    }
+
+    // Robust copy that works on HTTPS, HTTP, and older browsers.
+    // navigator.clipboard only exists in secure contexts (HTTPS/localhost),
+    // so we fall back to execCommand and finally a manual-copy prompt.
+    function legacyCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    }
+
+    function copyProfileToClipboard(serverId, username) {
+      const el = document.getElementById(`profile-${serverId}-${username}`);
+      if (!el) return;
+      const text = el.textContent;
+
+      const success = () => showToast('success', 'Profile Copied', 'Profile credential copied to clipboard!');
+      const fallback = () => {
+        if (legacyCopy(text)) return success();
+        window.prompt('Automatic copy is blocked on insecure pages. Press Ctrl+C to copy, then Enter:', text);
+      };
+
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(success).catch(fallback);
+      } else {
+        fallback();
+      }
+    }
+
+    // ===== Servers & deployment =====
+    let linkPollTimer = null;
+    let linkServerCountBefore = null;
+
+    async function loadServersSection(showErrors) {
+      try {
+        const r = await fetch('/api/servers');
+        const d = await r.json();
+        renderServersGrid(d.servers || []);
+        renderServersPending(d.pending || []);
+        return d;
+      } catch (e) {
+        if (showErrors && typeof showToast === 'function') showToast('error', 'Servers', 'Could not reach the server list');
+        return null;
+      }
+    }
+
+    function renderServersGrid(list) {
+      const grid = document.getElementById('servers-grid');
+      if (!grid) return;
+      if (!list.length) {
+        grid.innerHTML = '<div class="empty-state" style="padding:16px 0;grid-column:1/-1;"><p>No servers linked yet.</p></div>';
+        return;
+      }
+      grid.innerHTML = list.map(function (s) {
+        const online = s.status === 'online';
+        const dot = online ? 'var(--success)' : (s.status === 'agent-error' ? 'var(--warning)' : 'var(--danger)');
+        const label = online ? 'online' : (s.status === 'agent-error' ? 'agent error' : 'offline');
+        const when = s.enrolled_at ? new Date(s.enrolled_at).toLocaleDateString() : '—';
+        return '<div style="border:1px solid var(--border);border-radius:10px;padding:14px;background:rgba(255,255,255,0.02);">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">'
+          + '<strong style="font-size:14px;">' + escapeHtml(s.name || s.id) + '</strong>'
+          + '<span style="font-size:11px;font-weight:700;color:' + dot + ';">● ' + label + '</span></div>'
+          + '<div style="font-size:12px;color:var(--text-muted);margin-top:6px;font-family:ui-monospace,monospace;">' + escapeHtml(s.host || '') + (s.udpPort ? (':' + s.udpPort + '/udp') : '') + '</div>'
+          + '<div style="font-size:11px;color:var(--text-muted);margin-top:6px;">id ' + escapeHtml(s.id) + ' · linked ' + when + (s.agent_version ? (' · bootstrap ' + escapeHtml(s.agent_version)) : '') + '</div>'
+          + (online ? '' : '<div style="font-size:11px;color:var(--warning);margin-top:6px;">' + escapeHtml(String(s.detail || '').slice(0, 90)) + '</div>')
+          + '<div style="display:flex;gap:6px;margin-top:10px;">'
+          + '<button type="button" class="btn btn-secondary btn-sm" onclick="checkServer(\'' + escapeHtml(s.id) + '\')">Check</button>'
+          + '<button type="button" class="btn btn-secondary btn-sm" style="color:var(--danger);" onclick="removeServer(\'' + escapeHtml(s.id) + '\')">Remove</button>'
+          + '</div></div>';
+      }).join('');
+    }
+
+    function renderServersPending(pending) {
+      const box = document.getElementById('servers-pending');
+      if (!box) return;
+      if (!pending.length) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div style="font-size:12px;color:var(--warning);">⏳ ' + pending.length + ' install command(s) waiting to be used: '
+        + pending.map(function (p) { return escapeHtml(p.name); }).join(', ')
+        + ' &nbsp;<a href="#" style="color:var(--text-muted);" onclick="cancelPendingLinks();return false;">cancel</a></div>';
+    }
+
+    function escapeHtml(v) {
+      return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+      });
+    }
+
+    async function cancelPendingLinks() {
+      if (!confirm('Cancel the unused install command(s)? Any new server would need a fresh command.')) return;
+      await fetch('/api/servers/pending', { method: 'DELETE' });
+      await loadServersSection(false);
+    }
+
+    async function checkServer(id) {
+      await loadServersSection(false);
+      if (typeof showToast === 'function') showToast('info', 'Server ' + id, 'Status refreshed from the server.');
+    }
+
+    async function removeServer(id) {
+      if (!confirm('Remove server ' + id + ' from the portal?\n\nThis only unlinks it here. The server itself keeps running and its clients are untouched.')) return;
+      try {
+        const r = await fetch('/api/servers/' + encodeURIComponent(id), { method: 'DELETE' });
+        const d = await r.json();
+        if (d.ok) {
+          if (typeof showToast === 'function') showToast('success', 'Server removed', id + ' is no longer linked to this portal.');
+          await loadServersSection(false);
+          if (typeof fetchUsers === 'function') fetchUsers();
+        } else if (typeof showToast === 'function') {
+          showToast('error', 'Remove failed', d.error || 'unknown error');
+        }
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('error', 'Remove failed', 'network error');
+      }
+    }
+
+    function openLinkServer() {
+      document.getElementById('link-server-modal').classList.add('active');
+      document.getElementById('link-cmd-wrap').style.display = 'none';
+      document.getElementById('link-cmd').value = '';
+      document.getElementById('link-generate-btn').disabled = false;
+      const st = document.getElementById('link-status');
+      st.textContent = '⏳ Waiting for the new server to call home…';
+      st.style.color = 'var(--warning)';
+      const nameEl = document.getElementById('link-server-name');
+      if (!nameEl.value) {
+        const n = document.querySelectorAll('#servers-grid > div').length + 1;
+        nameEl.value = 'UDP Server ' + n;
+      }
+      nameEl.focus();
+    }
+
+    function closeLinkServer() {
+      document.getElementById('link-server-modal').classList.remove('active');
+      if (linkPollTimer) { clearInterval(linkPollTimer); linkPollTimer = null; }
+    }
+
+    async function createLinkToken() {
+      const name = document.getElementById('link-server-name').value.trim() || 'New UDP server';
+      const btn = document.getElementById('link-generate-btn');
+      btn.disabled = true;
+      btn.textContent = 'Generating…';
+      try {
+        const r = await fetch('/api/servers/link', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name, portal: window.location.origin })
+        });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || 'could not create a command');
+        document.getElementById('link-cmd').value = d.command;
+        document.getElementById('link-cmd-wrap').style.display = 'block';
+        const hrs = Math.round((d.expires_at - Date.now()) / 3600000);
+        document.getElementById('link-expiry').textContent = 'single use · valid ' + hrs + 'h';
+        btn.textContent = 'Generate another command';
+        btn.disabled = false;
+        startLinkPolling(name);
+      } catch (e) {
+        btn.textContent = 'Generate install command';
+        btn.disabled = false;
+        if (typeof showToast === 'function') showToast('error', 'Link failed', e.message);
+      }
+    }
+
+    function copyLinkCmd() {
+      const text = document.getElementById('link-cmd').value;
+      const done = function () { if (typeof showToast === 'function') showToast('success', 'Copied', 'Paste it on the new server as root.'); };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { legacyCopy(text) ? done() : window.prompt('Copy manually:', text); });
+      } else {
+        legacyCopy(text) ? done() : window.prompt('Copy manually:', text);
+      }
+    }
+
+    function startLinkPolling(name) {
+      if (linkPollTimer) clearInterval(linkPollTimer);
+      const st = document.getElementById('link-status');
+      const before = (document.querySelectorAll('#servers-grid > div').length) | 0;
+      let ticks = 0;
+      linkPollTimer = setInterval(async function () {
+        ticks++;
+        const d = await loadServersSection(false);
+        if (!d) return;
+        const list = d.servers || [];
+        const fresh = list.filter(function (s) { return (s.name || '') === name; }).pop();
+        const arrived = fresh && fresh.status === 'online' && list.length > before;
+        if (arrived) {
+          clearInterval(linkPollTimer); linkPollTimer = null;
+          st.style.color = 'var(--success)';
+          st.innerHTML = '✅ <strong>' + escapeHtml(name) + '</strong> is linked and answering (' + escapeHtml(fresh.host) + '). It is now in the client server list.';
+          if (typeof showToast === 'function') showToast('success', 'Server linked', name + ' joined the portal.');
+          if (typeof fetchUsers === 'function') fetchUsers();
+          return;
+        }
+        if (list.length > before) {
+          st.style.color = 'var(--success)';
+          st.textContent = '✅ A new server called home — finishing the health check…';
+        } else if (ticks % 8 === 0) {
+          st.textContent = '⏳ Still waiting for the new server… (' + Math.round(ticks * 5 / 60) + ' min)';
+        }
+      }, 5000);
+    }
+
+    async function createUser(e) {
+      e.preventDefault();
+      const username = document.getElementById('reg-username').value.trim();
+      const password = document.getElementById('reg-password').value.trim();
+      const duration = document.getElementById('reg-duration').value.trim();
+      const limit = parseInt(document.getElementById('reg-limit').value, 10);
+      const email = document.getElementById('reg-email').value.trim();
+      const phone = document.getElementById('reg-phone').value.trim();
+      const serverSel = document.getElementById('reg-server');
+      const server = serverSel ? serverSel.value : 'local';
+      const serverName = (serverSel && serverSel.selectedIndex >= 0) ? serverSel.options[serverSel.selectedIndex].text : 'Main Server';
+
+      try {
+        const res = await fetch(`${API_URL}/api/users`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password, duration, limit, email, phone, server })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Creation failed');
+
+        showToast('success', 'User Created', `Account "${username}" created on ${serverName}!`);
+        document.getElementById('create-user-form').reset();
+        loadUsers();
+      } catch (err) {
+        showToast('error', 'Error', err.message);
+      }
+    }
+
+    function openRenewModal(username, serverId) {
+      document.getElementById('renew-username').value = username;
+      document.getElementById('renew-username-title').textContent = username;
+      document.getElementById('renew-duration').value = '30d';
+      const srvSel = document.getElementById('renew-server');
+      if (srvSel) srvSel.value = serverId || 'local';
+      document.getElementById('renew-modal').classList.add('active');
+    }
+
+    async function submitRenew(e) {
+      e.preventDefault();
+      const username = document.getElementById('renew-username').value;
+      const duration = document.getElementById('renew-duration').value.trim();
+      const srvSel = document.getElementById('renew-server');
+      const server = srvSel ? srvSel.value : 'local';
+
+      try {
+        const res = await fetch(`${API_URL}/api/users/renew`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, duration, server })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+
+        showToast('success', 'User Renewed', `Account "${username}" extended successfully!`);
+        closeModal('renew-modal');
+        loadUsers();
+      } catch (err) {
+        showToast('error', 'Error', err.message);
+      }
+    }
+
+    function openEditModal(username, serverId) {
+      const u = allUsers.find(item => item.username === username && item.serverId === serverId);
+      if (!u) return;
+
+      document.getElementById('edit-username').value = username;
+      document.getElementById('edit-username-title').textContent = username;
+      document.getElementById('edit-email').value = (u.clientEmail && u.clientEmail !== 'undefined' && u.clientEmail !== 'null') ? u.clientEmail : '';
+      document.getElementById('edit-phone').value = (u.clientPhone && u.clientPhone !== 'undefined' && u.clientPhone !== 'null') ? u.clientPhone : '';
+      const srvSel = document.getElementById('edit-server');
+      if (srvSel) srvSel.value = u.serverId;
+      document.getElementById('edit-server-current').value = u.serverId;
+      const limEl = document.getElementById('edit-limit');
+      if (limEl) limEl.value = (u.limit === undefined || u.limit === null || u.limit === '') ? 1 : u.limit;
+      const chk = document.getElementById('edit-move-chk');
+      if (chk) chk.checked = false;
+      document.getElementById('edit-modal').classList.add('active');
+    }
+
+    async function submitEdit(e) {
+      e.preventDefault();
+      const username = document.getElementById('edit-username').value;
+      const email = document.getElementById('edit-email').value.trim();
+      const phone = document.getElementById('edit-phone').value.trim();
+      const currentServer = document.getElementById('edit-server-current').value || 'local';
+      const srvSel = document.getElementById('edit-server');
+      const newServer = srvSel ? srvSel.value : currentServer;
+      const chk = document.getElementById('edit-move-chk');
+      const doMove = chk && chk.checked && newServer !== currentServer;
+      const limEl = document.getElementById('edit-limit');
+      const newLimit = limEl ? String(limEl.value).trim() : '';
+      const curUser = allUsers.find(x => x.username === username && x.serverId === currentServer) || {};
+      const limitChanged = newLimit !== '' && String(curUser.limit == null ? '' : curUser.limit) !== newLimit;
+
+      try {
+        if (doMove) {
+          // 1) Save any contact-detail edits on the CURRENT server first
+          if ((email || phone)) {
+            const res = await fetch(`${API_URL}/api/users/update-details`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username, email, phone, server: currentServer })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Update failed');
+          }
+          // 2) Move the client to the new server
+          const mv = await fetch(`${API_URL}/api/users/move`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, from: currentServer, to: newServer })
+          });
+          const mdata = await mv.json();
+          if (!mv.ok) throw new Error(mdata.error || 'Move failed');
+          showToast('success', 'Client Moved', mdata.message);
+        } else {
+          const res = await fetch(`${API_URL}/api/users/update-details`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, email, phone, server: currentServer })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Update failed');
+          if (limitChanged) {
+            const lr = await fetch(`${API_URL}/api/users/set-limit`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username, server: currentServer, limit: newLimit })
+            });
+            const ld = await lr.json();
+            if (!lr.ok) throw new Error(ld.error || 'Device limit update failed');
+            showToast('success', 'Saved', ld.message);
+          } else {
+            showToast('success', 'Saved', `Details updated for "${username}".`);
+          }
+        }
+        closeModal('edit-modal');
+        loadUsers();
+      } catch (err) {
+        showToast('error', 'Error', err.message);
+      }
+    }
+
+
+    async function toggleBlock(username, serverId) {
+      try {
+        const res = await fetch(`${API_URL}/api/users/block`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, server: serverId || 'local' })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        showToast('success', 'Status Updated', data.message);
+        loadUsers();
+      } catch (err) {
+        showToast('error', 'Error', err.message);
+      }
+    }
+
+    async function deleteUser(username, serverId) {
+      const srvName = serverId === 'local' ? 'the main server' : serverId;
+      if (!confirm(`Permanently delete "${username}" from ${srvName}?`)) return;
+
+      try {
+        const res = await fetch(`${API_URL}/api/users/${encodeURIComponent(username)}?server=${encodeURIComponent(serverId || 'local')}`, {
+          method: 'DELETE'
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        showToast('success', 'User Deleted', `Account "${username}" permanently purged`);
+        loadUsers();
+      } catch (err) {
+        showToast('error', 'Error', err.message);
+      }
+    }
+
+    async function sendTestEmail() {
+      try {
+        showToast('info', 'Sending Email', 'Compiling and dispatching expiration report...');
+        const res = await fetch(`${API_URL}/api/admin/send-test-email`, {
+          method: 'POST'
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        showToast('success', 'Email Sent 📧', data.message);
+      } catch (err) {
+        showToast('error', 'Email Failed', err.message);
+      }
+    }
+
+    async function sendBroadcast(e) {
+      e.preventDefault();
+      const subject = document.getElementById('broad-subject').value.trim();
+      const message = document.getElementById('broad-msg').value.trim();
+
+      try {
+        showToast('info', 'Broadcasting', 'Dispatching email announcement to all registered clients...');
+        const res = await fetch('/api/admin/broadcast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subject, message })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+
+        showToast('success', 'Broadcast Dispatched 📢', data.message);
+        document.getElementById('broadcast-form').reset();
+      } catch (err) {
+        showToast('error', 'Broadcast Failed', err.message);
+      }
+    }
+
+
+    async function loadAppControl() {
+      try {
+        const res = await fetch('/api/admin/app-control');
+        const data = await res.json();
+        const app = data.app || {};
+        document.getElementById('app-version-code').value = app.versionCode || 13;
+        document.getElementById('app-version-name').value = app.versionName || '1.5.0';
+        document.getElementById('app-apk-url').value = app.apkUrl || '';
+        document.getElementById('app-release-notes').value = app.releaseNotes || '';
+        document.getElementById('app-control-summary').textContent = `Current latest: ${app.versionName || '-'} (${app.versionCode || '-'})`;
+        const clients = Object.values(data.clients || {});
+        document.getElementById('app-clients-list').innerHTML = clients.length ? clients.reverse().map(c => `<div class="user-item"><div><strong>${c.name || c.clientId}</strong><div>${c.phone || ''} ${c.email || ''} ${c.telegram || ''}</div><div>App: ${c.appVersion || '-'} • ${c.updatedAt || ''}</div></div></div>`).join('') : 'No clients yet';
+      } catch (e) { console.error(e); }
+    }
+    async function saveAppVersion(e) {
+      e.preventDefault();
+      const body = { versionCode: document.getElementById('app-version-code').value, versionName: document.getElementById('app-version-name').value, apkUrl: document.getElementById('app-apk-url').value, releaseNotes: document.getElementById('app-release-notes').value };
+      const res = await fetch('/api/admin/app-version', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      if (!res.ok) return showToast('error','Save failed','Could not save app update settings');
+      showToast('success','Saved','App update settings saved'); loadAppControl();
+    }
+
+
+    // Enhanced push notification manager: create, edit, delete, enable/disable.
+    var currentAppNotifications = window.currentAppNotifications || [];
+    async function loadAppNotifications() {
+      try {
+        const res = await fetch('/api/admin/app-notifications');
+        const data = await res.json();
+        currentAppNotifications = data.notifications || [];
+        const box = document.getElementById('app-notifications-list');
+        if (!box) return;
+        box.innerHTML = currentAppNotifications.length ? currentAppNotifications.slice().reverse().map(n => `
+          <div class="user-item" style="align-items:stretch;">
+            <div style="flex:1;min-width:220px;">
+              <strong>${n.title || 'Portal notice'}</strong> <span class="status-badge ${n.enabled === false ? 'status-blocked' : 'status-active'}">${n.enabled === false ? 'disabled' : 'active'}</span>
+              <div>${n.message || ''}</div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Created: ${n.createdAt || ''} ${n.expiresAt ? '• Expires: '+n.expiresAt : ''}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button class="btn btn-secondary btn-sm" onclick="editAppNotification('${n.id}')">Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="toggleAppNotification('${n.id}')">${n.enabled === false ? 'Enable' : 'Disable'}</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteAppNotification('${n.id}')">Delete</button>
+            </div>
+          </div>`).join('') : 'No notifications yet';
+      } catch(e) { console.error(e); }
+    }
+    function pushFormBody() {
+      return {
+        title: document.getElementById('push-title').value,
+        message: document.getElementById('push-message').value,
+        expiresAt: document.getElementById('push-expires').value
+      };
+    }
+
+
+    // Enhanced push notification manager: create, edit, delete, enable/disable.
+    var currentAppNotifications = window.currentAppNotifications || [];
+    async function loadAppNotifications() {
+      try {
+        const res = await fetch('/api/admin/app-notifications');
+        const data = await res.json();
+        currentAppNotifications = data.notifications || [];
+        const box = document.getElementById('app-notifications-list');
+        if (!box) return;
+        box.innerHTML = currentAppNotifications.length ? currentAppNotifications.slice().reverse().map(n => `
+          <div class="user-item" style="align-items:stretch;">
+            <div style="flex:1;min-width:220px;">
+              <strong>${n.title || 'Portal notice'}</strong> <span class="status-badge ${n.enabled === false ? 'status-blocked' : 'status-active'}">${n.enabled === false ? 'disabled' : 'active'}</span>
+              <div>${n.message || ''}</div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Created: ${n.createdAt || ''} ${n.expiresAt ? '• Expires: '+n.expiresAt : ''}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button class="btn btn-secondary btn-sm" onclick="editAppNotification('${n.id}')">Edit</button>
+              <button class="btn btn-secondary btn-sm" onclick="toggleAppNotification('${n.id}')">${n.enabled === false ? 'Enable' : 'Disable'}</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteAppNotification('${n.id}')">Delete</button>
+            </div>
+          </div>`).join('') : 'No notifications yet';
+      } catch(e) { console.error(e); }
+    }
+    function pushFormBody() {
+      return {
+        title: document.getElementById('push-title').value,
+        message: document.getElementById('push-message').value,
+        expiresAt: document.getElementById('push-expires').value
+      };
+    }
+    async function sendAppNotification(e) {
+      e.preventDefault();
+      const editId = document.getElementById('push-edit-id')?.value || '';
+      const url = editId ? `/api/admin/app-notification/${editId}` : '/api/admin/app-notification';
+      const method = editId ? 'PUT' : 'POST';
+      const res = await fetch(url, { method, headers:{'Content-Type':'application/json'}, body: JSON.stringify(pushFormBody()) });
+      if (!res.ok) return showToast('error', editId ? 'Update failed' : 'Push failed', 'Could not save app notification');
+      showToast('success', editId ? 'Notification Updated' : 'Queued', editId ? 'Push notification updated' : 'Notification queued for app clients');
+      document.getElementById('app-push-form').reset();
+      document.getElementById('push-edit-id').value = '';
+      const btn = document.querySelector('#app-push-form button[type="submit"]'); if (btn) btn.textContent = '📣 Push Notification To App';
+      loadAppNotifications();
+      if (typeof loadAppControl === 'function') loadAppControl();
+    }
+    function editAppNotification(id) {
+      const n = currentAppNotifications.find(x => x.id === id); if (!n) return;
+      document.getElementById('push-edit-id').value = n.id;
+      document.getElementById('push-title').value = n.title || '';
+      document.getElementById('push-message').value = n.message || '';
+      document.getElementById('push-expires').value = n.expiresAt || '';
+      const btn = document.querySelector('#app-push-form button[type="submit"]'); if (btn) btn.textContent = '💾 Save Edited Notification';
+      document.getElementById('android-app-control')?.scrollIntoView({behavior:'smooth'});
+    }
+    async function toggleAppNotification(id) {
+      const res = await fetch(`/api/admin/app-notification/${id}/toggle`, { method:'POST' });
+      if (!res.ok) return showToast('error','Failed','Could not toggle notification');
+      showToast('success','Updated','Notification status changed');
+      loadAppNotifications();
+    }
+    async function deleteAppNotification(id) {
+      if (!confirm('Delete this push notification permanently?')) return;
+      const res = await fetch(`/api/admin/app-notification/${id}`, { method:'DELETE' });
+      if (!res.ok) return showToast('error','Delete failed','Could not delete notification');
+      showToast('success','Deleted','Notification deleted');
+      loadAppNotifications();
+      if (typeof loadAppControl === 'function') loadAppControl();
+    }
+    async function clearAppNotifications() {
+      if (!confirm('Clear ALL app push notifications?')) return;
+      const res = await fetch('/api/admin/app-notifications-clear', { method:'POST' });
+      if (!res.ok) return showToast('error','Failed','Could not clear notifications');
+      showToast('success','Cleared','App notifications cleared');
+      loadAppNotifications();
+      if (typeof loadAppControl === 'function') loadAppControl();
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).classList.remove('active');
+    }
+
+    function showToast(type, title, message) {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      toast.className = `toast ${type}`;
+      toast.innerHTML = `<h4>${title}</h4><p>${message}</p>`;
+      container.appendChild(toast);
+      setTimeout(() => toast.remove(), 4000);
+    }
+  </script>
+
+<script id="maddix-drawer-script">
+(function(){
+  function cleanLabel(t){return (t||'Section').replace(/^[^A-Za-z0-9]+/,'').trim() || 'Section'}
+  window.maddixOpenDrawer=function(){document.getElementById('maddixDrawer')?.classList.add('open');document.getElementById('maddixDrawerOverlay')?.classList.add('open')}
+  window.maddixCloseDrawer=function(){document.getElementById('maddixDrawer')?.classList.remove('open');document.getElementById('maddixDrawerOverlay')?.classList.remove('open')}
+  window.maddixShowSection=function(id){
+    document.body.classList.add('maddix-section-mode');
+    document.querySelectorAll('.section[data-portal-section]').forEach(function(sec){sec.classList.toggle('active', sec.dataset.portalSection===id)});
+    document.querySelectorAll('#maddixDrawerItems button').forEach(function(btn){btn.classList.toggle('active', btn.dataset.target===id)});
+    window.maddixCloseDrawer();
+    window.scrollTo({top:0,behavior:'smooth'});
+    try{localStorage.setItem('maddix_portal_section', id)}catch(e){}
+  }
+  function init(){
+    if(document.getElementById('maddixDrawerReady')) return;
+    var marker=document.createElement('meta'); marker.id='maddixDrawerReady'; document.head.appendChild(marker);
+    var sections=Array.from(document.querySelectorAll('.section'));
+    var items=document.getElementById('maddixDrawerItems');
+    if(!sections.length || !items) return;
+    sections.forEach(function(sec,i){
+      var h=sec.querySelector('h2,h1,h3');
+      var label=cleanLabel(h?h.textContent:'Section '+(i+1));
+      var id='s'+i+'_'+label.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+      sec.dataset.portalSection=id;
+      var btn=document.createElement('button');
+      btn.type='button'; btn.dataset.target=id; btn.textContent=label;
+      btn.onclick=function(){window.maddixShowSection(id)};
+      items.appendChild(btn);
+    });
+    // the client list is the main screen - always land there (drawer switches to the rest)
+    var clientsSec=document.getElementById('clients-section');
+    var clientsId=clientsSec?clientsSec.dataset.portalSection:'';
+    if(clientsId){
+      var cbtn=Array.from(items.children).find(function(b){return b.dataset.target===clientsId});
+      if(cbtn) items.insertBefore(cbtn, items.firstChild);
+    }
+    window.maddixShowSection(clientsId || sections[0].dataset.portalSection);
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
+
+
+<script id="maddix-final-managers-js">
+(function(){
+  window.currentInAppAds=[]; window.currentAppNotifications=[];
+  window.loadInAppAds=async function(){try{const r=await fetch('/api/admin/app-ads');const d=await r.json();window.currentInAppAds=d.ads||[];const box=document.getElementById('app-ads-list');if(!box)return;box.innerHTML=window.currentInAppAds.length?window.currentInAppAds.slice().reverse().map(a=>`<div class="user-item" style="align-items:stretch"><div style="flex:1;min-width:220px"><strong>${a.title||'Untitled ad'}</strong> <span class="status-badge ${a.enabled===false?'status-blocked':'status-active'}">${a.enabled===false?'disabled':'active'}</span><div>${a.message||''}</div><div style="font-size:11px;color:var(--text-muted);margin-top:4px">Trigger: <b>${a.trigger||'any'}</b> • Media: ${a.mediaType||'image'} • ${a.frequencyCount||1}/${a.frequencyPeriod||'day'} • ${a.createdAt||''}</div>${a.mediaUrl?`<div style="font-size:11px;word-break:break-all;color:var(--primary)">Media: ${a.mediaUrl}</div>`:''}${a.linkUrl?`<div style="font-size:11px;word-break:break-all;color:var(--success)">Link: ${a.linkUrl}</div>`:''}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn btn-secondary btn-sm" onclick="editInAppAd('${a.id}')">Edit</button><button class="btn btn-secondary btn-sm" onclick="toggleInAppAd('${a.id}')">${a.enabled===false?'Enable':'Disable'}</button><button class="btn btn-danger btn-sm" onclick="deleteInAppAd('${a.id}')">Delete</button></div></div>`).join(''):'No ads yet'}catch(e){console.error(e)}};
+  function adBody(){return{title:document.getElementById('ad-title')?.value||'',message:document.getElementById('ad-message')?.value||'',mediaUrl:document.getElementById('ad-media-url')?.value||'',mediaType:document.getElementById('ad-media-type')?.value||'image',linkUrl:document.getElementById('ad-link-url')?.value||'',buttonText:document.getElementById('ad-button-text')?.value||'Open',frequencyCount:document.getElementById('ad-frequency-count')?.value||1,frequencyPeriod:document.getElementById('ad-frequency-period')?.value||'day',trigger:document.getElementById('ad-trigger')?.value||'any',expiresAt:document.getElementById('ad-expires')?.value||''}}
+  window.sendInAppAd=async function(e){e&&e.preventDefault();const id=document.getElementById('ad-edit-id')?.value||'';const res=await fetch(id?`/api/admin/app-ad/${id}`:'/api/admin/app-ad',{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(adBody())});if(!res.ok)return showToast('error',id?'Update failed':'Ad failed','Could not save in-app advert');showToast('success',id?'Ad Updated':'Ad Sent',id?'Advert updated':'Advert is active');document.getElementById('app-ad-form')?.reset();if(document.getElementById('ad-edit-id'))document.getElementById('ad-edit-id').value='';const b=document.querySelector('#app-ad-form button[type="submit"]');if(b)b.textContent='🚀 Send In-App Advert';loadInAppAds()};
+  window.editInAppAd=function(id){const a=window.currentInAppAds.find(x=>x.id===id);if(!a)return;document.getElementById('ad-edit-id').value=a.id;document.getElementById('ad-title').value=a.title||'';document.getElementById('ad-message').value=a.message||'';document.getElementById('ad-media-url').value=a.mediaUrl||'';document.getElementById('ad-media-type').value=a.mediaType||'image';document.getElementById('ad-link-url').value=a.linkUrl||'';document.getElementById('ad-button-text').value=a.buttonText||'Open';document.getElementById('ad-frequency-count').value=a.frequencyCount||1;document.getElementById('ad-frequency-period').value=a.frequencyPeriod||'day';document.getElementById('ad-trigger').value=a.trigger||'any';document.getElementById('ad-expires').value=a.expiresAt||'';const b=document.querySelector('#app-ad-form button[type="submit"]');if(b)b.textContent='💾 Save Edited Advert';document.getElementById('android-inapp-ads')?.scrollIntoView({behavior:'smooth'})};
+  window.toggleInAppAd=async id=>{const r=await fetch(`/api/admin/app-ad/${id}/toggle`,{method:'POST'});if(!r.ok)return showToast('error','Failed','Could not toggle advert');showToast('success','Updated','Advert status changed');loadInAppAds()};
+  window.deleteInAppAd=async id=>{if(!confirm('Delete this in-app advert permanently?'))return;const r=await fetch(`/api/admin/app-ad/${id}`,{method:'DELETE'});if(!r.ok)return showToast('error','Delete failed','Could not delete advert');showToast('success','Deleted','Advert deleted');loadInAppAds()};
+  window.clearInAppAds=async()=>{if(!confirm('Clear ALL in-app adverts?'))return;const r=await fetch('/api/admin/app-ads-clear',{method:'POST'});if(!r.ok)return showToast('error','Failed','Could not clear ads');showToast('success','Cleared','In-app ads cleared');loadInAppAds()};
+  window.loadAppNotifications=async function(){try{const r=await fetch('/api/admin/app-notifications');const d=await r.json();window.currentAppNotifications=d.notifications||[];const box=document.getElementById('app-notifications-list');if(!box)return;box.innerHTML=window.currentAppNotifications.length?window.currentAppNotifications.slice().reverse().map(n=>`<div class="user-item" style="align-items:stretch"><div style="flex:1;min-width:220px"><strong>${n.title||'Portal notice'}</strong> <span class="status-badge ${n.enabled===false?'status-blocked':'status-active'}">${n.enabled===false?'disabled':'active'}</span><div>${n.message||''}</div><div style="font-size:11px;color:var(--text-muted);margin-top:4px">Created: ${n.createdAt||''} ${n.expiresAt?'• Expires: '+n.expiresAt:''}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn btn-secondary btn-sm" onclick="editAppNotification('${n.id}')">Edit</button><button class="btn btn-secondary btn-sm" onclick="toggleAppNotification('${n.id}')">${n.enabled===false?'Enable':'Disable'}</button><button class="btn btn-danger btn-sm" onclick="deleteAppNotification('${n.id}')">Delete</button></div></div>`).join(''):'No notifications yet'}catch(e){console.error(e)}};
+  function pushBody(){return{title:document.getElementById('push-title')?.value||'',message:document.getElementById('push-message')?.value||'',expiresAt:document.getElementById('push-expires')?.value||''}}
+  window.sendAppNotification=async function(e){e&&e.preventDefault();const id=document.getElementById('push-edit-id')?.value||'';const r=await fetch(id?`/api/admin/app-notification/${id}`:'/api/admin/app-notification',{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pushBody())});if(!r.ok)return showToast('error',id?'Update failed':'Push failed','Could not save notification');showToast('success',id?'Notification Updated':'Queued',id?'Push notification updated':'Notification queued');document.getElementById('app-push-form')?.reset();if(document.getElementById('push-edit-id'))document.getElementById('push-edit-id').value='';const b=document.querySelector('#app-push-form button[type="submit"]');if(b)b.textContent='📣 Push Notification To App';loadAppNotifications();if(typeof loadAppControl==='function')loadAppControl()};
+  window.editAppNotification=function(id){const n=window.currentAppNotifications.find(x=>x.id===id);if(!n)return;document.getElementById('push-edit-id').value=n.id;document.getElementById('push-title').value=n.title||'';document.getElementById('push-message').value=n.message||'';document.getElementById('push-expires').value=n.expiresAt||'';const b=document.querySelector('#app-push-form button[type="submit"]');if(b)b.textContent='💾 Save Edited Notification';document.getElementById('android-app-control')?.scrollIntoView({behavior:'smooth'})};
+  window.toggleAppNotification=async id=>{const r=await fetch(`/api/admin/app-notification/${id}/toggle`,{method:'POST'});if(!r.ok)return showToast('error','Failed','Could not toggle notification');showToast('success','Updated','Notification status changed');loadAppNotifications()};
+  window.deleteAppNotification=async id=>{if(!confirm('Delete this push notification permanently?'))return;const r=await fetch(`/api/admin/app-notification/${id}`,{method:'DELETE'});if(!r.ok)return showToast('error','Delete failed','Could not delete notification');showToast('success','Deleted','Notification deleted');loadAppNotifications();if(typeof loadAppControl==='function')loadAppControl()};
+  window.clearAppNotifications=async()=>{if(!confirm('Clear ALL app push notifications?'))return;const r=await fetch('/api/admin/app-notifications-clear',{method:'POST'});if(!r.ok)return showToast('error','Failed','Could not clear notifications');showToast('success','Cleared','Notifications cleared');loadAppNotifications();if(typeof loadAppControl==='function')loadAppControl()};
+  document.addEventListener('DOMContentLoaded',()=>{loadInAppAds();loadAppNotifications()});
+  setTimeout(()=>{loadInAppAds();loadAppNotifications()},800);
+})();
+</script>
+
+</body>
+</html>

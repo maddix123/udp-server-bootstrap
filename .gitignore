@@ -3,3 +3,8 @@
 tmp/
 __pycache__/
 *.pyc
+
+# never commit a live portal config or its keys
+portal/config.json
+portal/node_modules/
+portal/keys/

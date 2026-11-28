@@ -1,0 +1,16 @@
+{
+  "name": "udp-web-portal",
+  "version": "1.0.0",
+  "description": "Premium UDP by Meddix Pro Web Portal",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "nodemailer": "^6.9.13",
+    "ssh2": "^1.17.0"
+  }
+}

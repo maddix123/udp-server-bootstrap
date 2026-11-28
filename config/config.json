@@ -1,0 +1,7 @@
+{
+  "_comment": "Reference tunnel config. install.sh writes this on a fresh box and never overwrites an existing one.",
+  "listen": ":36712",
+  "stream_buffer": 33554432,
+  "receive_buffer": 83886080,
+  "auth": { "mode": "passwords" }
+}
