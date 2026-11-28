@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  Maddix Pro — UDP Manager
+#  Interactive control panel for a UDP-Custom server:
+#  install/repair, clients, configs, limits, speed tuning, uninstall.
+#
+#  Config format handed to clients:   IP:1-65535@USER:PASSWORD
+#  Support: WhatsApp +256 752 972 945
+# =============================================================================
+set -uo pipefail
+
+BRAND="MADDIX PRO"
+MANAGER_VERSION="1.0"
+WHATSAPP="+256752972945"
+WHATSAPP_DISPLAY="+256 752 972 945"
+AGENT="/usr/local/bin/udp-agent"
+TUNNEL_UNIT="udp-custom"
+DEFAULT_PORT="${UDP_PORT:-36712}"
+
+# ---------------------------------------------------------------- colours
+if [[ -t 1 ]] && [[ "${TERM:-dumb}" != "dumb" ]]; then
+  R=$'\033[1;31m'; G=$'\033[1;32m'; Y=$'\033[1;33m'; B=$'\033[1;34m'
+  C=$'\033[1;36m'; M=$'\033[1;35m'; W=$'\033[1;37m'; D=$'\033[2m'; N=$'\033[0m'
+  BOLD=$'\033[1m'
+else
+  R=""; G=""; Y=""; B=""; C=""; M=""; W=""; D=""; N=""; BOLD=""
+fi
+
+line()  { printf '%s%s%s\n' "$R" "  ═══════════════════════════════════════════════════════════════" "$N"; }
+thin()  { printf '%s%s%s\n' "$D" "  ───────────────────────────────────────────────────────────────" "$N"; }
+
+header() {
+  local ip ram cpu state state_txt
+  ip="$(public_ip)"; ram="$(ram_pct)"; cpu="$(cpu_pct)"
+  if systemctl is-active --quiet "$TUNNEL_UNIT" 2>/dev/null; then
+    state="${G}ONLINE${N}"; state_txt="tunnel up"
+  else
+    state="${R}OFFLINE${N}"; state_txt="tunnel down"
+  fi
+  clear 2>/dev/null || true
+  printf '\n'
+  line
+  printf '   %s⚡ %s — UDP MANAGER ⚡%s\n' "$Y" "$BRAND" "$N"
+  printf '   %sv%-2s%s  ·  %sWhatsApp %s%s\n' "$D" "$MANAGER_VERSION" "$N" "$D" "$WHATSAPP_DISPLAY" "$N"
+  line
+  printf '   %sIP%s %-16s %sRAM%s %-5s %sCPU%s %-5s %s %s\n' \
+    "$C" "$N" "${ip:--}" "$C" "$N" "${ram:--}" "$C" "$N" "${cpu:--}" "$state" "· $state_txt"
+  line
+}
+
+menu() {
+  printf '\n   %s%s CHOOSE AN OPTION %s\n\n' "$BOLD" "$W" "$N"
+  printf '   %s[1]%s %sInstall / repair server%s\n'  "$G" "$N" "$W" "$N"
+  printf '   %s[2]%s %sCreate client%s\n'            "$G" "$N" "$W" "$N"
+  printf '   %s[3]%s %sClient list + configs%s\n'    "$G" "$N" "$W" "$N"
+  printf '   %s[4]%s %sRenew client%s\n'             "$G" "$N" "$W" "$N"
+  printf '   %s[5]%s %sDelete client%s\n'            "$G" "$N" "$W" "$N"
+  printf '   %s[6]%s %sBlock / unblock client%s\n'   "$G" "$N" "$W" "$N"
+  printf '   %s[7]%s %sDevice limit%s\n'             "$G" "$N" "$W" "$N"
+  printf '   %s[8]%s %sServer info%s\n'              "$G" "$N" "$W" "$N"
+  printf '   %s[9]%s %sSpeed tweak (BBR) %s[!]%s\n'  "$G" "$N" "$W" "$Y" "$N"
+  printf '  %s[10]%s %sUninstall%s\n'                "$R" "$N" "$D" "$N"
+  printf '   %s[0]%s  %sExit%s\n'                    "$R" "$N" "$D" "$N"
+  thin
+  printf '   %sEnter your selection:%s ' "$G" "$N"
+}
+
+# ---------------------------------------------------------------- system data
+public_ip() {
+  local ip
+  ip="$(curl -fsS --max-time 3 https://api.ipify.org 2>/dev/null)"
+  [[ -n "$ip" ]] || ip="$(curl -fsS --max-time 3 https://ifconfig.me 2>/dev/null)"
+  [[ -n "$ip" ]] || ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+  printf '%s' "$ip"
+}
+
+ram_pct() {
+  awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%.0f%%", (t-a)*100/t}' /proc/meminfo 2>/dev/null
+}
+
+cpu_pct() {
+  local a b
+  a="$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat)"
+  sleep 0.25
+  b="$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat)"
+  awk -v a="$a" -v b="$b" 'BEGIN{
+    split(a,x," "); split(b,y," ");
+    dt=y[1]-x[1]; di=(y[2]-x[2]);
+    if (dt>0) printf "%.0f%%", (dt-di)*100/dt; else printf "-"
+  }'
+}
+
+is_root() { [[ $EUID -eq 0 ]]; }
+need_root() {
+  is_root && return 0
+  printf '\n   %sThis option needs root.%s Run: %ssudo maddix%s\n' "$R" "$N" "$C" "$N"
+  return 1
+}
+
+pause_key() { printf '\n   %sPress Enter to return to the menu…%s' "$D" "$N"; read -r _ || true; }
+
+# ---------------------------------------------------------------- agent glue
+agent() {
+  [[ -x "$AGENT" ]] || { printf '   %sthe agent is not installed%s\n' "$R" "$N"; return 1; }
+  "$AGENT" "$@"
+}
+
+client_rows() {   # USER|uid|limit|pass|status|expiry|json
+  agent list 2>/dev/null | grep -E '^USER\|'
+}
+
+config_string() {  # user pass -> IP:1-65535@user:pass
+  printf '%s:1-%s@%s:%s' "$(public_ip)" "65535" "$1" "$2"
+}
+
+# ---------------------------------------------------------------- actions
+do_install() {
+  need_root || { pause_key; return; }
+  printf '\n   %sInstalling / repairing the UDP server…%s\n\n' "$C" "$N"
+  local script=""
+  for c in /opt/udp-setup/install.sh /root/udp-server-bootstrap/install.sh /usr/local/share/udp-bootstrap/install.sh; do
+    [[ -f "$c" ]] && { script="$c"; break; }
+  done
+  if [[ -z "$script" ]]; then
+    printf '   %sDownloading the bootstrap…%s\n' "$D" "$N"
+    script="$(mktemp)"
+    curl -fsSL --max-time 60 https://raw.githubusercontent.com/maddix123/udp-server-bootstrap/main/install.sh -o "$script" \
+      || { printf '   %scould not download the installer%s\n' "$R" "$N"; pause_key; return; }
+  fi
+  bash "$script" --role server --yes || printf '\n   %sinstaller reported a problem (see above)%s\n' "$Y" "$N"
+  pause_key
+}
+
+do_create() {
+  need_root || { pause_key; return; }
+  printf '\n'
+  local user pass days limit email
+  printf '   %sUsername%s : ' "$C" "$N"; read -r user
+  [[ -n "$user" ]] || { printf '   %scancelled%s\n' "$D" "$N"; pause_key; return; }
+  printf '   %sPassword%s : ' "$C" "$N"; read -r pass
+  [[ -n "$pass" ]] || pass="$user"
+  printf '   %sDays%s     %s[30]%s : ' "$C" "$N" "$D" "$N"; read -r days
+  days="${days:-30}"
+  printf '   %sDevices%s  %s[1]%s : ' "$C" "$N" "$D" "$N"; read -r limit
+  limit="${limit:-1}"
+  local out
+  out="$(agent create "$user" "$pass" "${days}d" "$limit" 2>&1)"
+  if [[ "$out" == OK* ]]; then
+    printf '\n   %s✔ client created%s\n' "$G" "$N"
+    printf '   %sconfig%s %s\n' "$C" "$N" "$(config_string "$user" "$pass")"
+  else
+    printf '\n   %sfailed:%s %s\n' "$R" "$N" "$out"
+  fi
+  pause_key
+}
+
+do_list() {
+  printf '\n'
+  local rows; rows="$(client_rows)"
+  if [[ -z "$rows" ]]; then
+    printf '   %sNo clients yet. Use [2] to create one.%s\n' "$D" "$N"
+    pause_key; return
+  fi
+  local ip; ip="$(public_ip)"
+  printf '   %s%-14s %-6s %-12s %s%s\n' "$D" "CLIENT" "DEV." "EXPIRES" "CONFIG" "$N"
+  thin
+  local line_
+  while IFS= read -r line_; do
+    local u uid lim pw st exp
+    IFS='|' read -r _tag u uid lim pw st exp _rest <<< "$line_"
+    local badge
+    case "$st" in
+      L) badge="${R}blocked${N}" ;;
+      *) [[ "$(date -d "$exp" +%s 2>/dev/null || echo 0)" -lt "$(date +%s)" ]] && badge="${Y}expired${N}" || badge="${G}$st${N}" ;;
+    esac
+    printf '   %s%-14s%s %-6s %-12s %s%s:%s@%s:%s%s  %s\n' \
+      "$W" "$u" "$N" "$lim" "$exp" "$C" "$ip" "1-65535" "$u" "$pw" "$N" "$badge"
+  done <<< "$rows"
+  thin
+  printf '   %sformat: IP:1-65535@USER:PASSWORD%s\n' "$D" "$N"
+  pause_key
+}
+
+do_renew() {
+  need_root || { pause_key; return; }
+  printf '\n   %sUsername%s : ' "$C" "$N"; read -r user
+  [[ -n "$user" ]] || { pause_key; return; }
+  printf '   %sDays%s %s[30]%s : ' "$C" "$N" "$D" "$N"; read -r days
+  days="${days:-30}"
+  local out; out="$(agent renew "$user" "${days}d" 2>&1)"
+  if [[ "$out" == OK* ]]; then printf '\n   %s✔ renewed%s  %s\n' "$G" "$N" "$out"; else printf '\n   %s%s%s\n' "$R" "$out" "$N"; fi
+  pause_key
+}
+
+do_delete() {
+  need_root || { pause_key; return; }
+  printf '\n   %sUsername%s : ' "$C" "$N"; read -r user
+  [[ -n "$user" ]] || { pause_key; return; }
+  printf '   %sDelete %s for good? [y/N]%s : ' "$R" "$user" "$N"; read -r ok
+  [[ "$ok" == [yY] ]] || { printf '   %scancelled%s\n' "$D" "$N"; pause_key; return; }
+  local out; out="$(agent delete "$user" 2>&1)"
+  if [[ "$out" == OK* ]]; then printf '\n   %s✔ deleted%s\n' "$G" "$N"; else printf '\n   %s%s%s\n' "$R" "$out" "$N"; fi
+  pause_key
+}
+
+do_block() {
+  need_root || { pause_key; return; }
+  printf '\n   %sUsername%s : ' "$C" "$N"; read -r user
+  [[ -n "$user" ]] || { pause_key; return; }
+  local st; st="$(agent list 2>/dev/null | awk -F'|' -v u="$user" '$2==u{print $6}')"
+  local out
+  if [[ "$st" == "L" ]]; then out="$(agent unblock "$user" 2>&1)"; else out="$(agent block "$user" 2>&1)"; fi
+  if [[ "$out" == OK* ]]; then printf '\n   %s✔ %s%s\n' "$G" "$out" "$N"; else printf '\n   %s%s%s\n' "$R" "$out" "$N"; fi
+  pause_key
+}
+
+do_limit() {
+  need_root || { pause_key; return; }
+  printf '\n   %sUsername%s : ' "$C" "$N"; read -r user
+  [[ -n "$user" ]] || { pause_key; return; }
+  printf '   %sDevices allowed%s %s[1]%s : ' "$C" "$N" "$D" "$N"; read -r n
+  n="${n:-1}"
+  local out; out="$(agent set-limit "$user" "$n" 2>&1)"
+  if [[ "$out" == OK* ]]; then printf '\n   %s✔ %s%s\n' "$G" "$out" "$N"; else printf '\n   %s%s%s\n' "$R" "$out" "$N"; fi
+  pause_key
+}
+
+do_info() {
+  printf '\n'
+  local ip up load ram disk kern
+  ip="$(public_ip)"
+  up="$(uptime -p 2>/dev/null | sed 's/^up //')"
+  load="$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null)"
+  ram="$(free -m 2>/dev/null | awk '/Mem:/{printf "%s/%s MB", $3, $2}')"
+  disk="$(df -h / 2>/dev/null | awk 'NR==2{printf "%s/%s (%s)", $3, $2, $5}')"
+  kern="$(uname -sr)"
+  printf '   %sIP%s        %s\n' "$C" "$N" "$ip"
+  printf '   %sUptime%s    %s\n' "$C" "$N" "${up:-—}"
+  printf '   %sLoad%s      %s\n' "$C" "$N" "${load:-—}"
+  printf '   %sRAM%s       %s\n' "$C" "$N" "${ram:-—}"
+  printf '   %sDisk%s      %s\n' "$C" "$N" "${disk:-—}"
+  printf '   %sKernel%s    %s\n' "$C" "$N" "$kern"
+  printf '   %sUDP port%s  %s%s%s\n' "$C" "$N" "$Y" "$DEFAULT_PORT" "$N"
+  thin
+  printf '   %stunnel%s    %s\n' "$C" "$N" "$(systemctl is-active "$TUNNEL_UNIT" 2>/dev/null || echo unknown)"
+  printf '   %slimiter%s   %s\n' "$C" "$N" "$(systemctl is-active udp-connlimit 2>/dev/null || echo unknown)"
+  printf '   %sacct%s      %s\n' "$C" "$N" "$(systemctl is-active udp-usage-sync.timer 2>/dev/null || echo unknown)"
+  thin
+  printf '   %sclients%s   %s\n' "$C" "$N" "$(client_rows | wc -l | tr -d ' ')"
+  printf '   %sonline%s    %s\n' "$C" "$N" "$(ss -lun 2>/dev/null | grep -c ":${DEFAULT_PORT}\b")"
+  thin
+  printf '   %ssupport%s   %sWhatsApp %s%s\n' "$C" "$N" "$G" "$WHATSAPP_DISPLAY" "$N"
+  pause_key
+}
+
+do_speed() {
+  need_root || { pause_key; return; }
+  printf '\n   %sThis enables BBR + fq and raises UDP buffers.%s\n' "$Y" "$N"
+  printf '   kernel 6.2+ recommended. Continue? [y/N] : '; read -r ok
+  [[ "$ok" == [yY] ]] || { printf '   %scancelled%s\n' "$D" "$N"; pause_key; return; }
+  cat > /etc/sysctl.d/99-maddix-udp.conf <<'SYSCTL'
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+net.core.rmem_max=67108864
+net.core.wmem_max=67108864
+net.ipv4.udp_rmem_min=16384
+net.ipv4.udp_wmem_min=16384
+net.core.netdev_max_backlog=16384
+SYSCTL
+  if sysctl --system >/dev/null 2>&1; then
+    printf '\n   %s✔ applied:%s qdisc=%s congestion=%s\n' "$G" "$N" \
+      "$(sysctl -n net.core.default_qdisc 2>/dev/null)" "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)"
+  else
+    printf '\n   %ssome settings were rejected by this kernel%s\n' "$Y" "$N"
+  fi
+  pause_key
+}
+
+do_uninstall() {
+  need_root || { pause_key; return; }
+  printf '\n   %sUninstall the UDP server from this machine?%s\n' "$R" "$N"
+  printf '   Stops and removes the tunnel, limiter, accounting and manager.\n'
+  printf '   Client accounts are kept (say no to also remove them).\n'
+  printf '   Continue? [y/N] : '; read -r ok
+  [[ "$ok" == [yY] ]] || { printf '   %scancelled%s\n' "$D" "$N"; pause_key; return; }
+  systemctl disable --now udp-custom udp-connlimit udp-firewall udp-usage-sync.timer >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/udp-custom.service /etc/systemd/system/udp-connlimit.service \
+        /etc/systemd/system/udp-firewall.service /etc/systemd/system/udp-usage-sync.service \
+        /etc/systemd/system/udp-usage-sync.timer
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  rm -f /usr/local/bin/udp-usage /usr/local/bin/udp-connlimit /usr/local/sbin/udp-firewall.sh
+  rm -rf /root/udp /etc/UDPCustom
+  printf '\n   %s✔ removed.%s Type %smaddix%s again after re-installing.' "$G" "$N" "$C" "$N"
+  pause_key
+}
+
+# ---------------------------------------------------------------- main loop
+dispatch() {
+  case "$1" in
+    1) do_install ;;
+    2) do_create ;;
+    3) do_list ;;
+    4) do_renew ;;
+    5) do_delete ;;
+    6) do_block ;;
+    7) do_limit ;;
+    8) do_info ;;
+    9) do_speed ;;
+    10) do_uninstall ;;
+    0|q|Q|exit) exit 0 ;;
+    *) printf '\n   %sinvalid selection%s\n' "$R" "$N"; sleep 1 ;;
+  esac
+}
+
+# non-interactive shortcuts: maddix list | info | add <user> <pass> [days] [devices]
+if [[ $# -gt 0 ]]; then
+  case "$1" in
+    list|ls) do_list ;;
+    info|status) do_info ;;
+    add|create)
+      shift
+      [[ $# -ge 2 ]] || { echo "usage: maddix add <user> <pass> [days] [devices]"; exit 2; }
+      agent create "$1" "$2" "${3:-30}d" "${4:-1}" || exit 1 ;;
+    del|delete) shift; agent delete "${1:?user}" ;;
+    config) shift
+      u="${1:?user}"
+      p="$(agent list 2>/dev/null | awk -F'|' -v u="$u" '$2==u{print $5}')"
+      [[ -n "$p" ]] && config_string "$u" "$p" || { echo "ERR no such client"; exit 1; } ;;
+    -h|--help)
+      cat <<EOT
+maddix — Maddix Pro UDP manager
+
+  maddix                     interactive menu
+  maddix list                clients + configs (IP:1-65535@user:pass)
+  maddix info                server information
+  maddix add USER PASS [DAYS] [DEVICES]
+  maddix del USER
+  maddix config USER         print just the config string
+
+Support: WhatsApp $WHATSAPP_DISPLAY
+EOT
+      ;;
+    *) echo "unknown command: $1 (try: maddix --help)"; exit 2 ;;
+  esac
+  exit 0
+fi
+
+trap 'printf "\n"; exit 0' INT
+while true; do
+  header
+  menu
+  read -r choice || exit 0
+  dispatch "$choice"
+done

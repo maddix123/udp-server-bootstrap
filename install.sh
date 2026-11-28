@@ -39,7 +39,7 @@ PORTAL_PORT="${PORTAL_PORT:-3000}"
 SERVER_NAME="${SERVER_NAME:-}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-}"
-BRAND_NAME="${BRAND_NAME:-UDP Portal}"
+BRAND_NAME="${BRAND_NAME:-Maddix Pro}"
 SUPPORT_EMAIL="${SUPPORT_EMAIL:-}"
 SRC_DIR="${SRC_DIR:-}"
 ASSUME_YES=0
@@ -290,7 +290,10 @@ JSON
     install -m 755 "$SRC/bin/udp-agent"     /usr/local/bin/udp-agent
     install -m 755 "$SRC/bin/udp-usage"     /usr/local/bin/udp-usage
     install -m 755 "$SRC/bin/udp-connlimit" /usr/local/bin/udp-connlimit
+    install -m 755 "$SRC/bin/udp-manager"   /usr/local/bin/maddix
+    ln -sf /usr/local/bin/maddix /usr/local/bin/udp
     ok "installed udp-agent, udp-usage, udp-connlimit"
+    ok "control panel ready - type 'maddix' on this server"
   else
     printf '  %s[dry-run]%s would install udp-agent, udp-usage, udp-connlimit to /usr/local/bin\n' "$C_DIM" "$C_OFF"
   fi
@@ -607,4 +610,7 @@ if [[ "$ROLE" != "server" ]]; then
   [[ -f /opt/udp-portal/config.json ]] && printf '  %schange that password in /opt/udp-portal/config.json and restart udp-portal%s\n' "$C_DIM" "$C_OFF"
   printf '  portal SSH key to authorise on new servers:\n    %s\n' "$(cat /opt/udp-portal/keys/udp_portal_key.pub 2>/dev/null || echo '(missing)')"
 fi
-printf '\n'
+if [[ "$ROLE" != "portal" ]]; then
+  printf '  %stype "maddix" on this server for the control panel%s\n' "$C_DIM" "$C_OFF"
+fi
+printf '  %ssupport : WhatsApp +256 752 972 945%s\n\n' "$C_DIM" "$C_OFF"
