@@ -71,10 +71,17 @@ tail -f /var/log/syslog | grep udp                  # or: journalctl -u udp-cust
 If the portal shows the server as **offline**, it means the portal cannot SSH in: check TCP 22,
 `/root/.ssh/authorized_keys`, and that `ufw`/`iptables` isn't dropping the portal's address.
 
+## Checks
+
+```bash
+./scripts/check.sh     # bash syntax, python syntax, systemd units, installer guards
+```
+
 ## Layout
 
 ```
 install.sh              # the bootstrap (this is what the portal serves)
+scripts/check.sh        # local sanity checks
 firewall.sh             # idempotent DNAT + accounting chains
 bin/udp-agent           # account manager used by the portal
 bin/udp-usage           # traffic accounting
