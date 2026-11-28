@@ -27,8 +27,10 @@ else
   R=""; G=""; Y=""; B=""; C=""; M=""; W=""; D=""; N=""; BOLD=""
 fi
 
-line()  { printf '%s%s%s\n' "$R" "  ═══════════════════════════════════════════════════════════════" "$N"; }
-thin()  { printf '%s%s%s\n' "$D" "  ───────────────────────────────────────────────────────────────" "$N"; }
+BOXW=46
+box()   { local ch="$1" col="$2" i out=""; for ((i=0;i<BOXW;i++)); do out+="$ch"; done; printf '%s  %s%s\n' "$col" "$out" "$N"; }
+line()  { box "═" "$R"; }
+thin()  { box "─" "$D"; }
 
 header() {
   local ip ram cpu state state_txt
@@ -44,8 +46,8 @@ header() {
   printf '   %s⚡ %s — UDP MANAGER ⚡%s\n' "$Y" "$BRAND" "$N"
   printf '   %sv%-2s%s  ·  %sWhatsApp %s%s\n' "$D" "$MANAGER_VERSION" "$N" "$D" "$WHATSAPP_DISPLAY" "$N"
   line
-  printf '   %sIP%s %-16s %sRAM%s %-5s %sCPU%s %-5s %s %s\n' \
-    "$C" "$N" "${ip:--}" "$C" "$N" "${ram:--}" "$C" "$N" "${cpu:--}" "$state" "· $state_txt"
+  printf '   %sIP%s  %-16s %s\n' "$C" "$N" "${ip:--}" "$state"
+  printf '   %sRAM%s %-5s   %sCPU%s %-5s   %s\n' "$C" "$N" "${ram:--}" "$C" "$N" "${cpu:--}" "$D$state_txt$N"
   line
 }
 
