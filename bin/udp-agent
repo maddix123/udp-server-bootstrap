@@ -20,18 +20,23 @@ case "$action" in
     ;;
 
   list)
+    # A "client" is a no-shell account that carries our metadata (GECOS
+    # "limit,password") or an account expiry date. Service accounts such as
+    # nobody/www/mysql/vmail are never clients, even when they have no shell.
+    SYSTEM_USERS=" nobody www www-data mysql vmail postgres nginx apache deleted tunnel_user "
     while IFS=: read -r name _ uid _ gecos _ _ _; do
-      # Clients created here carry a GECOS of "limit,password". Accounts made by
-      # other managers (or by hand) have no GECOS - still list them, so nothing
-      # ever goes missing from the portal; limit/password just show as unknown.
+      case "$SYSTEM_USERS" in *" $name "*) continue ;; esac
+      expdate=$(chage -l "$name" 2>/dev/null | awk -F': ' '/Account expires/ {gsub(/^[ \t]+/,"",$2); print $2}')
       if [[ "$gecos" == *","* ]]; then
         limit="${gecos%%,*}"; password="${gecos#*,}"
       else
+        # Created by another manager or by hand: keep it only if it really
+        # expires, otherwise it is just a service account.
+        case "${expdate:-never}" in ""|never|Never) continue ;; esac
         limit="?"; password="-"
       fi
       expj=""; [ -f "$META_DIR/$name" ] && expj=$(tr -d "\n" < "$META_DIR/$name" 2>/dev/null)
       locked=$(passwd -S "$name" 2>/dev/null | awk '{print $2}')
-      expdate=$(chage -l "$name" 2>/dev/null | awk -F: '/Account expires/ {gsub(/^[ \t]+/,"",$2); print $2}')
       echo "USER|$name|$uid|$limit|$password|$locked|$expdate|$expj"
     done < <(awk -F: '($7 ~ /false|nologin/) && ($3 >= 1000)' /etc/passwd)
     ;;
