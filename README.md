@@ -78,6 +78,8 @@ directly (no SSH hop).
 --support-email E             reply-to / unsubscribe address
 --name NAME                   server name shown in the portal
 --source DIR                  install from a local checkout
+--tunnel-url URL              use a different udp-custom build (e.g. arm64)
+--dry-run                     detect the system, print the plan, change nothing
 --yes                         never prompt
 --help                        full text
 ```
