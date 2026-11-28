@@ -11,7 +11,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.set('trust proxy', true);   // correct protocol/host behind a reverse proxy
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -29,59 +28,26 @@ function activeAds() {
 }
 
 
-// ==================== CONFIGURATION ====================
-// Nothing secret lives in this repository. Everything comes from config.json next to
-// this file (written by install.sh, mode 0600) or from environment variables.
-const CONFIG_FILE = process.env.UDP_PORTAL_CONFIG || path.join(__dirname, 'config.json');
-const FILE_CONFIG = (() => {
-  try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (e) { return {}; }
-})();
-function cfg(pathStr, envName, fallback) {
-  const parts = pathStr.split('.');
-  let v = FILE_CONFIG;
-  for (const p of parts) { v = v && typeof v === 'object' ? v[p] : undefined; }
-  if (v === undefined || v === null || v === '') v = envName ? process.env[envName] : undefined;
-  return (v === undefined || v === null || v === '') ? fallback : v;
-}
-const ADMIN_USER = String(cfg('admin_user', 'PORTAL_ADMIN_USER', 'admin'));
-const ADMIN_PASSWORD = String(cfg('admin_password', 'PORTAL_ADMIN_PASSWORD', ''));
-if (!ADMIN_PASSWORD) {
-  console.error(`[portal] no admin password configured. Put {"admin_password": "..."} in ${CONFIG_FILE} or set PORTAL_ADMIN_PASSWORD.`);
-  process.exit(1);
-}
-const BRAND_NAME = String(cfg('brand.name', 'PORTAL_BRAND_NAME', 'UDP Portal'));
-const SUPPORT_EMAIL = String(cfg('brand.support_email', 'PORTAL_SUPPORT_EMAIL', ''));
-const MAIL_FROM = `"${BRAND_NAME}" <${SUPPORT_EMAIL || 'no-reply@localhost'}>`;
-const MAIL_DOMAIN = (SUPPORT_EMAIL.split('@')[1] || 'localhost');
-const ADMIN_EMAILS = (() => {
-  const v = cfg('admin_emails', 'PORTAL_ADMIN_EMAILS', '');
-  if (Array.isArray(v)) return v.filter(Boolean);
-  return String(v).split(',').map(x => x.trim()).filter(Boolean);
-})();
+// ==================== ADMIN LOGIN + MOBILE APP PORTAL API ====================
+const ADMIN_USER = 'admin';
+const ADMIN_PASSWORD = 'maddix..123';
 const APP_STATE_FILE = path.join(__dirname, 'app_state.json');
 const APP_CLIENTS_FILE = path.join(__dirname, 'app_clients.json');
 const APP_NOTIFICATIONS_FILE = path.join(__dirname, 'app_notifications.json');
-const APP_AUTH_SECRET = String(cfg('session_secret', 'PORTAL_SESSION_SECRET', '') || crypto.randomBytes(32).toString('hex'));
+const APP_AUTH_SECRET = process.env.APP_AUTH_SECRET || 'maddix-portal-local-secret';
 
 function readJson(file, fallback) {
   try { if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { console.error(e); }
   return fallback;
 }
 function writeJson(file, data) { fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n'); }
-function defaultAppState() { return { versionCode: 13, versionName: '1.5.0', apkUrl: '', releaseNotes: `${BRAND_NAME} UDP Custom build.`, updatedAt: new Date().toISOString() }; }
+function defaultAppState() { return { versionCode: 13, versionName: '1.5.0', apkUrl: '', releaseNotes: 'Latest Meddix UDP Custom build.', updatedAt: new Date().toISOString() }; }
 function signSession(value) { return crypto.createHmac('sha256', APP_AUTH_SECRET).update(value).digest('hex'); }
 function parseCookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').map(v => v.trim()).filter(Boolean).map(v => { const i=v.indexOf('='); return [decodeURIComponent(v.slice(0,i)), decodeURIComponent(v.slice(i+1))]; })); }
 function isAdmin(req) { const c=parseCookies(req).maddix_admin || ''; const [u,t,sig]=c.split('|'); return u===ADMIN_USER && t && sig===signSession(`${u}|${t}`); }
-function loginPage(error='') { return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${BRAND_NAME} — Admin Login</title><style>body{margin:0;background:#0b0f19;color:#f3f4f6;font-family:Segoe UI,Arial;display:grid;place-items:center;min-height:100vh}.card{background:#151d30;border:1px solid #24314f;border-radius:18px;padding:26px;width:min(420px,92vw)}input,button{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #334155;background:#0b0f19;color:#fff;margin:8px 0}button{background:#4f46e5;border:0;font-weight:700}.bad{color:#fca5a5}</style></head><body><form class="card" method="post" action="/login"><h1>${BRAND_NAME}</h1><p>Login required</p>${error?`<p class="bad">${error}</p>`:''}<input name="username" value="admin" placeholder="Username" required><input type="password" name="password" placeholder="Password" required><button>Login</button></form></body></html>`; }
+function loginPage(error='') { return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Maddix Pro — Admin Login</title><style>body{margin:0;background:#0b0f19;color:#f3f4f6;font-family:Segoe UI,Arial;display:grid;place-items:center;min-height:100vh}.card{background:#151d30;border:1px solid #24314f;border-radius:18px;padding:26px;width:min(420px,92vw)}input,button{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #334155;background:#0b0f19;color:#fff;margin:8px 0}button{background:#4f46e5;border:0;font-weight:700}.bad{color:#fca5a5}</style></head><body><form class="card" method="post" action="/login"><h1>Maddix Pro</h1><p>Login required</p>${error?`<p class="bad">${error}</p>`:''}<input name="username" value="admin" placeholder="Username" required><input type="password" name="password" placeholder="Password" required><button>Login</button></form></body></html>`; }
 
 // Mobile app API is intentionally public: app version, portal messages, and client self-contact updates.
-app.get('/api/brand', (req, res) => res.json({
-  ok: true,
-  name: BRAND_NAME,
-  support_email: SUPPORT_EMAIL,
-  mail_enabled: MAIL_ENABLED
-}));
-
 app.get('/api/app/version', (req, res) => res.json({ ok: true, app: readJson(APP_STATE_FILE, defaultAppState()) }));
 app.get('/api/app/notifications', (req, res) => {
   const now = Date.now();
@@ -149,17 +115,15 @@ const execPromise = (cmd) => {
 function open_pass() { try { return fs.readFileSync(path.join(__dirname, '.smtp_pass'), 'utf8').trim(); } catch (e) { return ''; } }
 
 const transporter = nodemailer.createTransport({
-  host: String(cfg('smtp.host', 'SMTP_HOST', 'localhost')),
-  port: Number(cfg('smtp.port', 'SMTP_PORT', 587)),
-  secure: String(cfg('smtp.secure', 'SMTP_SECURE', 'false')) === 'true' || Number(cfg('smtp.port', 'SMTP_PORT', 587)) === 465,
+  host: process.env.SMTP_HOST || 'dal2000-ab.dnsiaas.com',
+  port: Number(process.env.SMTP_PORT) || 465,
+  secure: true,
   auth: {
-    user: String(cfg('smtp.user', 'SMTP_USER', '')),
-    pass: String(cfg('smtp.pass', 'SMTP_PASS', '') || open_pass())
+    user: process.env.SMTP_USER || 'info@mods99.com',
+    pass: process.env.SMTP_PASS || open_pass()
   },
   tls: { rejectUnauthorized: false }
 });
-// mail is optional: without SMTP credentials the portal simply runs without email
-const MAIL_ENABLED = !!(cfg('smtp.host', 'SMTP_HOST', '') && cfg('smtp.user', 'SMTP_USER', ''));
 
 // Strip HTML to a plain-text part (fixes MIME_HTML_ONLY spam flag)
 function toPlain(h) {
@@ -177,20 +141,20 @@ function toPlain(h) {
     .trim();
 }
 
-// Centralized mail sender: keeps From, Reply-To, Return-Path, plain-text part,
-// and unsubscribe/contact headers consistent for better deliverability.
+// Centralized mods99 mail sender: keeps From, Reply-To, Return-Path, plain-text part,
+// and unsubscribe/contact headers aligned with info@mods99.com for better delivery.
 async function sendMaddixMail(options) {
   const opts = { ...(options || {}) };
-  opts.from = MAIL_FROM;
-  opts.replyTo = SUPPORT_EMAIL || opts.from;
+  opts.from = '"mods99" <info@mods99.com>';
+  opts.replyTo = 'info@mods99.com';
   if (!opts.text && opts.html) opts.text = toPlain(opts.html);
-  opts.subject = String(opts.subject || `${BRAND_NAME} account update`).replace(/[\r\n]+/g, ' ').slice(0, 140);
-  opts.messageId = opts.messageId || `<${Date.now()}.${crypto.randomBytes(8).toString('hex')}@${MAIL_DOMAIN}>`;
-  opts.envelope = opts.envelope || { from: SUPPORT_EMAIL || undefined, to: opts.to };
+  opts.subject = String(opts.subject || 'mods99 account update').replace(/[\r\n]+/g, ' ').slice(0, 140);
+  opts.messageId = opts.messageId || `<${Date.now()}.${crypto.randomBytes(8).toString('hex')}@mods99.com>`;
+  opts.envelope = opts.envelope || { from: 'info@mods99.com', to: opts.to };
   opts.headers = {
     'X-Auto-Response-Suppress': 'All',
-    'Organization': BRAND_NAME,
-    'List-Unsubscribe': `<mailto:${SUPPORT_EMAIL || 'unsubscribe@localhost'}?subject=unsubscribe>`,
+    'Organization': 'mods99',
+    'List-Unsubscribe': '<mailto:info@mods99.com?subject=unsubscribe>',
     ...(opts.headers || {})
   };
   return transporter.sendMail(opts);
@@ -261,12 +225,12 @@ function maddixEmailShell(title, innerHtml) {
       <tr><td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;">
           <tr><td style="padding:20px 24px;background:#111827;color:#ffffff;">
-            <div style="font-size:21px;font-weight:800;letter-spacing:.2px;">${BRAND_NAME}</div>
+            <div style="font-size:21px;font-weight:800;letter-spacing:.2px;">mods99</div>
             <div style="font-size:12px;color:#d1d5db;margin-top:4px;">Account notification</div>
           </td></tr>
           <tr><td style="padding:24px;font-size:15px;line-height:1.62;color:#1f2937;">${innerHtml}</td></tr>
           <tr><td style="padding:16px 24px;background:#f8fafc;border-top:1px solid #e5e7eb;color:#64748b;font-size:12px;line-height:1.5;">
-            You are receiving this message because your email address is attached to a ${BRAND_NAME} account. For help, reply to this email or contact <a href="mailto:${SUPPORT_EMAIL}" style="color:#2563eb;text-decoration:none;">${SUPPORT_EMAIL}</a>.
+            You are receiving this message because your email address is attached to a mods99 account. For help, reply to this email or contact <a href="mailto:info@mods99.com" style="color:#2563eb;text-decoration:none;">info@mods99.com</a>.
           </td></tr>
         </table>
       </td></tr>
@@ -279,7 +243,7 @@ function maddixEmailShell(title, innerHtml) {
 
 // Helper to get or initialize web portal settings
 const SETTINGS_FILE = path.join(__dirname, 'portal-settings.json');
-const DEFAULT_WELCOME_MSG = `Your ${BRAND_NAME} account has been created. Please keep these details private and contact support if you need help.`;
+const DEFAULT_WELCOME_MSG = "Your mods99 account has been created. Please keep these details private and contact support if you need help.";
 
 function getSettings() {
   try {
@@ -449,9 +413,9 @@ async function sendClient2GBLimitWarning(username, email, bytesUsed) {
   try {
     if (!shouldSendClientMail('daily-usage', email, username)) return;
     const usedGB = (bytesUsed / (1024 * 1024 * 1024)).toFixed(2);
-    const alertHtml = maddixEmailShell(`${BRAND_NAME} account notice`, `
+    const alertHtml = maddixEmailShell('mods99 account notice', `
       <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(username)}</strong>,</p>
-      <p style="margin:0 0 14px;">Your ${BRAND_NAME} account has reached today's fair-use data threshold.</p>
+      <p style="margin:0 0 14px;">Your mods99 account has reached today's fair-use data threshold.</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f8fafc;border:1px solid #e5e7eb;border-radius:10px;">
         <tr><td style="padding:12px 14px;color:#374151;">Usage recorded today</td><td style="padding:12px 14px;text-align:right;font-weight:700;color:#111827;">${escapeHtml(usedGB)} GB</td></tr>
       </table>
@@ -460,7 +424,7 @@ async function sendClient2GBLimitWarning(username, email, bytesUsed) {
 
     await sendMaddixMail({
       to: email,
-      subject: `${BRAND_NAME} account notice`,
+      subject: 'mods99 account notice',
       html: alertHtml,
       text: toPlain(alertHtml)
     });
@@ -626,22 +590,22 @@ async function sendExpiryReport(isInstantDeploy = false) {
 
     emailHtml += `
         <div style="text-align: center; margin-top: 30px; font-size: 11px; color: #9ca3af; border-top: 1px dashed #24314f; padding-top: 12px;">
-          ${BRAND_NAME} account reports generated by the server.
+          mods99 account reports generated by the server.
         </div>
       </div>
     `;
 
     // Send Email to Admin
-    const subjectPrefix = isInstantDeploy ? `[${BRAND_NAME} check] ` : '';
+    const subjectPrefix = isInstantDeploy ? '[mods99 check] ' : '';
     await sendMaddixMail({
-      from: MAIL_FROM,
-      to: ADMIN_EMAILS.length ? ADMIN_EMAILS : [SUPPORT_EMAIL].filter(Boolean),
-      subject: `${subjectPrefix}${BRAND_NAME} account report: ${expiredUsers.length} expired | ${warningUsers.length} renewal reminders`,
+      from: '"mods99" <info@mods99.com>',
+      to: ['info@mods99.com', 'ahmedmutumba@gmail.com'],
+      subject: `${subjectPrefix}mods99 account report: ${expiredUsers.length} expired | ${warningUsers.length} renewal reminders`,
       html: emailHtml,
       text: toPlain(emailHtml)
     });
 
-    console.log('Daily account report sent successfully to', ADMIN_EMAILS.join(', ') || '(no recipients configured)');
+    console.log('Daily account report sent successfully to info@mods99.com and ahmedmutumba@gmail.com');
     return true;
   } catch (err) {
     console.error('Error compiling or sending daily expiration report:', err);
@@ -653,20 +617,20 @@ async function sendExpiryReport(isInstantDeploy = false) {
 async function sendClientReminderEmail(username, email, daysLeft, expDateString) {
   try {
     if (!shouldSendClientMail('renewal-reminder', email, `${username}:${daysLeft}`)) return;
-    const clientHtml = maddixEmailShell(`${BRAND_NAME} renewal reminder`, `
+    const clientHtml = maddixEmailShell('mods99 renewal reminder', `
       <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(username)}</strong>,</p>
-      <p style="margin:0 0 14px;">This is a reminder that your ${BRAND_NAME} account is close to its renewal date.</p>
+      <p style="margin:0 0 14px;">This is a reminder that your mods99 account is close to its renewal date.</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f8fafc;border:1px solid #e5e7eb;border-radius:10px;">
         <tr><td style="padding:10px 14px;color:#374151;">Profile name</td><td style="padding:10px 14px;text-align:right;font-weight:700;color:#111827;">${escapeHtml(username)}</td></tr>
         <tr><td style="padding:10px 14px;color:#374151;border-top:1px solid #e5e7eb;">Time remaining</td><td style="padding:10px 14px;text-align:right;font-weight:700;color:#92400e;border-top:1px solid #e5e7eb;">${escapeHtml(daysLeft)} day(s)</td></tr>
         <tr><td style="padding:10px 14px;color:#374151;border-top:1px solid #e5e7eb;">Renewal date</td><td style="padding:10px 14px;text-align:right;color:#111827;border-top:1px solid #e5e7eb;">${escapeHtml(expDateString)}</td></tr>
       </table>
-      <p style="margin:0;color:#4b5563;">To renew or ask a question, reply to this email or contact <a href="mailto:${SUPPORT_EMAIL}" style="color:#2563eb;text-decoration:none;">${SUPPORT_EMAIL}</a>.</p>
+      <p style="margin:0;color:#4b5563;">To renew or ask a question, reply to this email or contact <a href="mailto:info@mods99.com" style="color:#2563eb;text-decoration:none;">info@mods99.com</a>.</p>
     `);
 
     await sendMaddixMail({
       to: email,
-      subject: `${BRAND_NAME} renewal reminder — ${daysLeft} day${Number(daysLeft) === 1 ? '' : 's'} remaining`,
+      subject: `mods99 renewal reminder — ${daysLeft} day${Number(daysLeft) === 1 ? '' : 's'} remaining`,
       html: clientHtml,
       text: toPlain(clientHtml)
     });
@@ -684,20 +648,20 @@ async function sendClientExpiredEmail(username, email, expDateString, expTimesta
   const uniqueKey = `${username}:${expTimestamp}`;
   try {
     if (!shouldSendClientMailOnce('account-expired', email, uniqueKey)) return;
-    const clientHtml = maddixEmailShell(`${BRAND_NAME} account expired`, `
+    const clientHtml = maddixEmailShell('mods99 account expired', `
       <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(username)}</strong>,</p>
-      <p style="margin:0 0 14px;">Your ${BRAND_NAME} account has now expired and needs renewal before it can be used again.</p>
+      <p style="margin:0 0 14px;">Your mods99 account has now expired and needs renewal before it can be used again.</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;">
         <tr><td style="padding:10px 14px;color:#7c2d12;">Profile name</td><td style="padding:10px 14px;text-align:right;font-weight:700;color:#7c2d12;">${escapeHtml(username)}</td></tr>
         <tr><td style="padding:10px 14px;color:#7c2d12;border-top:1px solid #fed7aa;">Status</td><td style="padding:10px 14px;text-align:right;font-weight:800;color:#b91c1c;border-top:1px solid #fed7aa;">EXPIRED</td></tr>
         <tr><td style="padding:10px 14px;color:#7c2d12;border-top:1px solid #fed7aa;">Expired at</td><td style="padding:10px 14px;text-align:right;color:#7c2d12;border-top:1px solid #fed7aa;">${escapeHtml(expDateString)}</td></tr>
       </table>
-      <p style="margin:0;color:#4b5563;">To renew, reply to this email or contact <a href="mailto:${SUPPORT_EMAIL}" style="color:#2563eb;text-decoration:none;">${SUPPORT_EMAIL}</a>.</p>
+      <p style="margin:0;color:#4b5563;">To renew, reply to this email or contact <a href="mailto:info@mods99.com" style="color:#2563eb;text-decoration:none;">info@mods99.com</a>.</p>
     `);
 
     await sendMaddixMail({
       to: email,
-      subject: `${BRAND_NAME} account expired — renewal required`,
+      subject: 'mods99 account expired — renewal required',
       html: clientHtml,
       text: toPlain(clientHtml)
     });
@@ -714,7 +678,7 @@ async function sendClientWelcomeEmail(username, email, password, duration, limit
     const configSettings = getSettings();
     const welcomeText = configSettings.welcomeMessage || DEFAULT_WELCOME_MSG;
 
-    const welcomeHtml = maddixEmailShell(`Your ${BRAND_NAME} account is ready`, `
+    const welcomeHtml = maddixEmailShell('Your mods99 account is ready', `
       <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(username)}</strong>,</p>
       <p style="margin:0 0 14px;color:#374151;">${escapeHtml(welcomeText)}</p>
       <p style="margin:0 0 14px;color:#374151;">Your service profile has been created successfully.</p>
@@ -724,12 +688,12 @@ async function sendClientWelcomeEmail(username, email, password, duration, limit
         <tr><td style="padding:10px 14px;color:#374151;border-top:1px solid #e5e7eb;">Valid until</td><td style="padding:10px 14px;text-align:right;color:#111827;border-top:1px solid #e5e7eb;">${escapeHtml(expDateString)}</td></tr>
         <tr><td style="padding:10px 14px;color:#374151;border-top:1px solid #e5e7eb;">Connection limit</td><td style="padding:10px 14px;text-align:right;color:#111827;border-top:1px solid #e5e7eb;">${escapeHtml(limit)}</td></tr>
       </table>
-      <p style="margin:16px 0 0;color:#4b5563;">For privacy and better delivery, connection details are not printed inside this email. Please use the ${BRAND_NAME} panel or contact support by replying to this email.</p>
+      <p style="margin:16px 0 0;color:#4b5563;">For privacy and better delivery, connection details are not printed inside this email. Please use the mods99 panel or contact support by replying to this email.</p>
     `);
 
     await sendMaddixMail({
       to: email,
-      subject: `Your ${BRAND_NAME} account is ready`,
+      subject: `Your mods99 account is ready`,
       html: welcomeHtml,
       text: toPlain(welcomeHtml)
     });
@@ -752,7 +716,7 @@ async function sendClientRenewalConfirmation(username, email, newExpDateString, 
     const commentParts = parts[4].split(',');
     const limit = commentParts[0] || '1';
 
-    const renewalHtml = maddixEmailShell(`${BRAND_NAME} renewal confirmation`, `
+    const renewalHtml = maddixEmailShell('mods99 renewal confirmation', `
       <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(username)}</strong>,</p>
       <p style="margin:0 0 14px;">Your service profile has been renewed successfully.</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f8fafc;border:1px solid #e5e7eb;border-radius:10px;">
@@ -760,12 +724,12 @@ async function sendClientRenewalConfirmation(username, email, newExpDateString, 
         <tr><td style="padding:10px 14px;color:#374151;border-top:1px solid #e5e7eb;">Valid until</td><td style="padding:10px 14px;text-align:right;color:#111827;border-top:1px solid #e5e7eb;">${escapeHtml(newExpDateString)}</td></tr>
         <tr><td style="padding:10px 14px;color:#374151;border-top:1px solid #e5e7eb;">Connection limit</td><td style="padding:10px 14px;text-align:right;color:#111827;border-top:1px solid #e5e7eb;">${escapeHtml(limit)}</td></tr>
       </table>
-      <p style="margin:16px 0 0;color:#4b5563;">For privacy and better delivery, connection details are not printed inside this email. Please use the ${BRAND_NAME} panel or contact support by replying to this email.</p>
+      <p style="margin:16px 0 0;color:#4b5563;">For privacy and better delivery, connection details are not printed inside this email. Please use the mods99 panel or contact support by replying to this email.</p>
     `);
 
     await sendMaddixMail({
       to: email,
-      subject: `${BRAND_NAME} renewal confirmation`,
+      subject: `mods99 renewal confirmation`,
       html: renewalHtml,
       text: toPlain(renewalHtml)
     });
@@ -988,7 +952,18 @@ app.post('/api/users', async (req, res) => {
           const expDateString = new Date((Math.floor(Date.now() / 1000) + expSecs0) * 1000).toLocaleString();
           sendClientWelcomeEmail(username, email, password, duration, limit, expDateString, serverIp).catch(console.error);
         }
-        return res.status(201).json({ message: 'User created successfully', username, server: tgt.name });
+        const cfgHost = tgt.host || 'your-server-ip';
+        const cfgSecs = (parseInt(String(duration).match(/^\d+/)?.[0] || '30', 10)) *
+          (String(duration).match(/[dhm]$/)?.[0] === 'h' ? 3600 : String(duration).match(/[dhm]$/)?.[0] === 'm' ? 60 : 86400);
+        invalidateUsers();
+        return res.status(201).json({
+          message: 'User created successfully', username, password,
+          duration, limit, email: email || '', phone: phone || '',
+          server: tgt.name, serverId: tgt.id, serverHost: cfgHost,
+          config: `${cfgHost}:1-65535@${username}:${password}`,
+          expTimestamp: Math.floor(Date.now() / 1000) + cfgSecs,
+          expDate: new Date((Math.floor(Date.now() / 1000) + cfgSecs) * 1000).toLocaleString()
+        });
       } catch (e) {
         return relayError(res, e);
       }
@@ -1054,7 +1029,14 @@ app.post('/api/users', async (req, res) => {
       sendClientWelcomeEmail(username, email, password, duration, limit, expDateString, serverIp).catch(console.error);
     }
 
-    res.status(201).json({ message: 'User created successfully', username });
+    invalidateUsers();
+    const localHost = (req.headers.host ? String(req.headers.host).split(':')[0] : 'your-server-ip');
+    res.status(201).json({
+      message: 'User created successfully', username, password, duration, limit,
+      email: email || '', phone: phone || '', server: 'local', serverId: 'local', serverHost: localHost,
+      config: `${localHost}:1-65535@${username}:${password}`,
+      expTimestamp, expDate: new Date(expTimestamp * 1000).toLocaleString()
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to create user' });
@@ -1285,13 +1267,13 @@ app.post('/api/admin/broadcast', async (req, res) => {
             const clientEmail = data.email;
 
             if (clientEmail && clientEmail.trim() !== '') {
-              const broadcastHtml = maddixEmailShell(`${BRAND_NAME} update`, `
+              const broadcastHtml = maddixEmailShell('mods99 update', `
                 <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(username)}</strong>,</p>
                 <div style="font-size:15px;line-height:1.6;color:#374151;">${safeMessageHtml}</div>
               `);
 
               await sendMaddixMail({
-                from: MAIL_FROM,
+                from: '"mods99" <info@mods99.com>',
                 to: clientEmail,
                 subject: safeSubject,
                 html: broadcastHtml,
@@ -1389,6 +1371,17 @@ function runOnServerRaw(server, shellCmd) {
 // ==================== /api/users/all : parallel + cached + usage merged ====================
 const USERS_ALL_TTL = 60000;
 let usersAllCache = { ts: 0, data: null };
+function invalidateUsers() { usersAllCache = { ts: 0, data: null }; }
+
+// Any successful POST/DELETE on /api/users* drops the client-list cache, so the
+// very next page load already shows the change (no 60 s wait).
+app.use((req, res, next) => {
+  if (req.method === 'GET' || !req.path.startsWith('/api/')) return next();
+  const json = res.json.bind(res), send = res.send.bind(res);
+  res.json = (body) => { if (res.statusCode < 400) invalidateUsers(); return json(body); };
+  res.send = (body) => { if (res.statusCode < 400) invalidateUsers(); return send(body); };
+  next();
+});
 let usersAllInFlight = null;
 let usersAllLastRequest = 0;
 
@@ -1722,7 +1715,7 @@ app.delete('/api/users/:username', async (req, res) => {
 app.post('/api/admin/send-test-email', async (req, res) => {
   try {
     await sendExpiryReport(true);
-    res.json({ message: `Test verification email compiled and dispatched to ${ADMIN_EMAILS.join(', ') || '(no admin emails configured)'}!` });
+    res.json({ message: 'Test verification email compiled and dispatched to info@mods99.com and ahmedmutumba@gmail.com!' });
   } catch (err) {
     res.status(500).json({ error: 'Failed to dispatch test email: ' + err.message });
   }
@@ -1756,7 +1749,7 @@ app.post('/api/admin/app-version', (req, res) => {
 });
 app.post('/api/admin/app-notification', (req, res) => {
   const list = readJson(APP_NOTIFICATIONS_FILE, []);
-  const n = { id: crypto.randomBytes(8).toString('hex'), title: String(req.body.title || `${BRAND_NAME} notice`).slice(0,80), message: String(req.body.message || '').slice(0,500), enabled: true, createdAt: new Date().toISOString(), expiresAt: String(req.body.expiresAt || '') };
+  const n = { id: crypto.randomBytes(8).toString('hex'), title: String(req.body.title || 'Meddix notice').slice(0,80), message: String(req.body.message || '').slice(0,500), enabled: true, createdAt: new Date().toISOString(), expiresAt: String(req.body.expiresAt || '') };
   list.push(n); writeJson(APP_NOTIFICATIONS_FILE, list);
   res.json({ ok: true, notification: n });
 });
@@ -1768,7 +1761,7 @@ app.post('/api/admin/app-ad', (req, res) => {
   const list = readJson(APP_ADS_FILE, []);
   const ad = {
     id: crypto.randomBytes(8).toString('hex'),
-    title: String(req.body.title || `${BRAND_NAME} advert`).slice(0,80),
+    title: String(req.body.title || 'Meddix advert').slice(0,80),
     message: String(req.body.message || '').slice(0,500),
     mediaUrl: String(req.body.mediaUrl || '').slice(0,500),
     mediaType: String(req.body.mediaType || 'image'),
@@ -1790,7 +1783,7 @@ app.put('/api/admin/app-ad/:id', (req, res) => {
   const list = readJson(APP_ADS_FILE, []);
   const ad = list.find(a => a.id === req.params.id);
   if (!ad) return res.status(404).json({ ok: false, error: 'Ad not found' });
-  ad.title = String(req.body.title ?? ad.title ?? `${BRAND_NAME} advert`).slice(0,80);
+  ad.title = String(req.body.title ?? ad.title ?? 'Meddix advert').slice(0,80);
   ad.message = String(req.body.message ?? ad.message ?? '').slice(0,500);
   ad.mediaUrl = String(req.body.mediaUrl ?? ad.mediaUrl ?? '').slice(0,500);
   ad.mediaType = String(req.body.mediaType ?? ad.mediaType ?? 'image');
@@ -1829,7 +1822,7 @@ app.put('/api/admin/app-notification/:id', (req, res) => {
   const list = readJson(APP_NOTIFICATIONS_FILE, []);
   const n = list.find(x => x.id === req.params.id);
   if (!n) return res.status(404).json({ ok: false, error: 'Notification not found' });
-  n.title = String(req.body.title ?? n.title ?? `${BRAND_NAME} notice`).slice(0,80);
+  n.title = String(req.body.title ?? n.title ?? 'Meddix notice').slice(0,80);
   n.message = String(req.body.message ?? n.message ?? '').slice(0,500);
   n.expiresAt = String(req.body.expiresAt ?? n.expiresAt ?? '');
   n.enabled = req.body.enabled === undefined ? (n.enabled !== false) : !!req.body.enabled;
@@ -1855,7 +1848,7 @@ app.delete('/api/admin/app-notification/:id', (req, res) => {
 
 
 // ==================== MULTI-SERVER (M.M.S.) ====================
-// The "local" server is this machine. Extra servers are controlled over
+// The "local" server is this machine (mods99). Extra servers are controlled over
 // SSH (key auth) by piping commands into /usr/local/bin/udp-agent on the remote box.
 const SERVER_REGISTRY_FILE = path.join(__dirname, 'udp-servers.json');
 
@@ -1866,8 +1859,10 @@ function readServerRegistry() {
     // both UDP servers are remote from this host — no local tunnel here
     return servers;
   } catch (e) {
-    // fresh install: no servers linked yet (link one from the Servers & Deployment section)
-    return [];
+    return [
+      { id: 's23', name: 'Main Server (23)', host: '23.94.188.202', port: 22, username: 'root', keyFile: path.join(__dirname, 'keys/udp_portal_key'), local: false, enabled: true },
+      { id: 's72', name: 'Server 2 (72)', host: '72.11.152.186', port: 22, username: 'root', keyFile: path.join(__dirname, 'keys/udp_portal_key'), local: false, enabled: true }
+    ];
   }
 }
 
@@ -1973,14 +1968,6 @@ const SETUP_DIR = path.join(__dirname, 'setup');
 const PORTAL_PUBKEY_FILE = path.join(__dirname, 'keys/udp_portal_key.pub');
 const LINK_TTL_MS = 24 * 60 * 60 * 1000;
 
-// Where this portal is reachable from outside (config override, else the request itself).
-function publicBase(req) {
-  const configured = String(cfg('public_url', 'PORTAL_PUBLIC_URL', ''));
-  if (configured) return configured.replace(/\/$/, '');
-  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-  return `${proto}://${req.headers.host}`;
-}
-
 function sendSetupFile(res, file, name, type) {
   if (!fs.existsSync(file)) return res.status(404).json({ ok: false, error: `missing on the portal: ${name}` });
   res.setHeader('Content-Type', type || 'application/octet-stream');
@@ -2014,7 +2001,7 @@ app.post('/api/servers/link', (req, res) => {
   reg.pending = (reg.pending || []).filter(p => p.expires_at > Date.now());
   reg.pending.push(entry);
   writeRegistryRaw(reg);
-  const portal = (req.body && req.body.portal) || publicBase(req);
+  const portal = (req.body && req.body.portal) || `https://${req.headers.host}`;
   const command = `curl -fsSL '${portal}/api/setup/install.sh' | PORTAL_URL='${portal}' ENROLL_TOKEN='${token}' SERVER_NAME='${name.replace(/'/g, "")}' bash`;
   res.json({ ok: true, token, name, expires_at: entry.expires_at, command, portal });
 });
@@ -2054,7 +2041,7 @@ app.post('/api/servers/enroll', (req, res) => {
   reg.pending = reg.pending.filter(p => p.token !== token);
   writeRegistryRaw(reg);
   console.log(`[servers] enrolled ${id} ${entry.host} (${entry.name})`);
-  res.json({ ok: true, id, name: entry.name, portal: publicBase(req) });
+  res.json({ ok: true, id, name: entry.name, portal: `https://${req.headers.host}` });
 });
 
 // Cancel every unused install command.
@@ -2133,7 +2120,7 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'frontend/index.html'));
 });
 
-const PORT = Number(process.env.PORT) || Number(cfg('port', 'PORT', 3000)) || 3000;
+const PORT = Number(process.env.PORT) || 3000;
 try { fs.mkdirSync(path.join(__dirname, 'expiration'), { recursive: true }); } catch (e) {}
 app.listen(PORT, () => {
   console.log(`✅ UDP Web Portal running on Port ${PORT}`);

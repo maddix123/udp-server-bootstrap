@@ -172,8 +172,18 @@
       border-radius: 16px;
       padding: 24px;
       width: 100%;
-      max-width: 400px;
+      max-width: min(400px, 94vw);
       border: 1px solid var(--border);
+      max-height: 92vh;
+      overflow-y: auto;
+    }
+    /* phones: keep dialogs inside the screen and the navbar readable */
+    @media (max-width: 700px) {
+      .modal { padding: 18px 16px; max-width: 94vw !important; }
+      .navbar { flex-wrap: wrap; gap: 8px; }
+      .navbar h2 { font-size: 1.15rem; }
+      .navbar .btn-sm { font-size: 11px; padding: 7px 9px; }
+      .created-grid { grid-template-columns: 1fr 1fr !important; }
     }
 
     /* Toasts */
@@ -246,8 +256,10 @@
 
   <div class="container">
     <nav class="navbar">
-      <h2>🌐 <span id="brand-name">UDP Web Portal</span></h2>
+      <h2>🌐 Maddix Pro — Web Portal</h2>
       <div style="display: flex; gap: 12px; align-items: center;">
+        <button class="btn btn-secondary btn-sm" onclick="loadUsers(true)" title="Reload the client list from the servers">🔄 Refresh</button>
+        <a class="btn btn-secondary btn-sm" href="https://wa.me/256752972945" target="_blank" rel="noopener" style="background: rgba(37, 211, 102, 0.18); border: 1px solid #25D366; color: #fff; text-decoration: none;">📱 +256 752 972 945</a>
         <button class="btn btn-secondary btn-sm" onclick="sendTestEmail()" style="background: rgba(79, 70, 229, 0.2); border: 1px solid var(--primary); color: #fff;">📧 Send Test Email</button>
         <span class="coins-badge" style="background: var(--success); color: black;">Active Port 200</span><a class="btn btn-secondary btn-sm" href="/logout">Logout</a>
       </div>
@@ -273,7 +285,7 @@
           <p style="color:var(--text-muted);font-size:13px;margin-bottom:14px;">Send an in-app advert with image/video URL, action link, close/open buttons, and frequency cap.</p>
           <form id="app-ad-form" onsubmit="sendInAppAd(event)">
             <input type="hidden" id="ad-edit-id" value="">
-            <div class="form-group"><label>Ad Title</label><input type="text" id="ad-title" value="Portal advert"></div>
+            <div class="form-group"><label>Ad Title</label><input type="text" id="ad-title" value="Meddix advert"></div>
             <div class="form-group"><label>Ad Message</label><textarea id="ad-message" rows="3" required placeholder="Advert text shown inside the app..."></textarea></div>
             <div class="form-group"><label>Picture or Video URL</label><input type="text" id="ad-media-url" placeholder="https://example.com/banner.jpg or video.mp4"></div>
             <div class="form-group"><label>Media Type</label><select id="ad-media-type"><option value="image">Image</option><option value="video">Video</option></select></div>
@@ -312,7 +324,7 @@
 
       <form id="app-push-form" onsubmit="sendAppNotification(event)">
             <input type="hidden" id="push-edit-id" value="">
-        <div class="form-group"><label>Push Notification Title</label><input type="text" id="push-title" value="Portal notice"></div>
+        <div class="form-group"><label>Push Notification Title</label><input type="text" id="push-title" value="Meddix notice"></div>
         <div class="form-group"><label>Push Notification Message</label><textarea id="push-message" rows="3" required placeholder="Type the message clients should receive in the Android app..."></textarea></div>
         <div class="form-group"><label>Expires At (optional)</label><input type="text" id="push-expires" placeholder="2026-12-31"></div>
         <button type="submit" class="btn btn-primary">📣 Push Notification To App</button>
@@ -468,6 +480,51 @@
     </div>
   </div>
 
+  <!-- CLIENT CREATED MODAL -->
+  <div class="modal-overlay" id="created-modal">
+    <div class="modal" style="max-width:min(560px,94vw);">
+      <h3 style="margin-bottom: 4px;">✅ Client Created</h3>
+      <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 16px;">
+        <strong id="created-username-title">-</strong> is live on <span id="created-server">-</span>
+      </p>
+
+      <div class="form-group">
+        <label>Config — <span style="color: var(--text-muted); font-weight: 400;">copy and send it to the client</span></label>
+        <div id="created-config" onclick="copyCreatedConfig()"
+             style="font-family: ui-monospace, Menlo, monospace; background: #0b0f19; color: var(--success);
+                    border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 14px;
+                    line-height: 1.45; word-break: break-all; overflow-wrap: anywhere; cursor: pointer;
+                    user-select: all; -webkit-user-select: all;">-</div>
+        <button type="button" class="btn btn-primary" style="margin-top: 10px; width: 100%;" onclick="copyCreatedConfig()">📋 Copy Config</button>
+      </div>
+
+      <div class="created-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 14px 0 4px;">
+        <div style="background: #0b0f19; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
+          <div style="font-size: 11px; color: var(--text-muted);">PASSWORD</div>
+          <div id="created-password" style="font-family: ui-monospace, Menlo, monospace;">-</div>
+        </div>
+        <div style="background: #0b0f19; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
+          <div style="font-size: 11px; color: var(--text-muted);">DEVICES</div>
+          <div id="created-limit">-</div>
+        </div>
+        <div style="background: #0b0f19; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
+          <div style="font-size: 11px; color: var(--text-muted);">EXPIRES</div>
+          <div id="created-expiry">-</div>
+        </div>
+        <div style="background: #0b0f19; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;">
+          <div style="font-size: 11px; color: var(--text-muted);">SERVER</div>
+          <div id="created-server-ip" style="font-family: ui-monospace, Menlo, monospace;">-</div>
+        </div>
+      </div>
+
+      <div class="modal-actions" style="flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('created-modal')">Close</button>
+        <button type="button" class="btn btn-secondary" onclick="createdAction('edit')">✏️ Edit</button>
+        <button type="button" class="btn btn-danger" onclick="createdAction('delete')">🗑 Delete</button>
+      </div>
+    </div>
+  </div>
+
   <!-- RENEW MODAL -->
   <div class="modal-overlay" id="renew-modal">
     <div class="modal">
@@ -537,12 +594,6 @@
     let allUsers = []; // global caching to prevent any quote parsing errors
 
     document.addEventListener('DOMContentLoaded', () => {
-      fetch('/api/brand').then(r => r.json()).then(d => {
-        if (d && d.name) {
-          document.title = d.name + ' — Web Portal';
-          const el = document.getElementById('brand-name'); if (el) el.textContent = d.name;
-        }
-      }).catch(() => {});
       loadUsers();
       loadServersSection(false);
       loadSettings();
@@ -637,11 +688,12 @@
       }));
     }
 
-    async function fetchUsersOnce() {
+    async function fetchUsersOnce(forceFresh) {
       const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 45000) : null;
+      const qs = forceFresh ? '?fresh=1&t=' + Date.now() : '';
       try {
-        const res = await fetch(`${API_URL}/api/users/all`, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        const res = await fetch(`${API_URL}/api/users/all${qs}`, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const d = await res.json();
         if (!d || !Array.isArray(d.users)) throw new Error(d && d.error ? d.error : 'Malformed response');
@@ -651,7 +703,7 @@
 
     let usersLoading = false;
 
-    async function loadUsers() {
+    async function loadUsers(forceFresh) {
       if (usersLoading) return;
       usersLoading = true;
       const container = document.getElementById('users-container');
@@ -672,7 +724,7 @@
       // 2. Fetch, with one automatic retry.
       let data = null, lastErr = null;
       for (let attempt = 1; attempt <= 2 && !data; attempt++) {
-        try { data = await fetchUsersOnce(); }
+        try { data = await fetchUsersOnce(forceFresh); }
         catch (e) {
           lastErr = e;
           if (attempt === 1) await new Promise(r => setTimeout(r, 1200));
@@ -933,6 +985,14 @@
       }
     }
 
+    // Keep the list live: refresh every 30 s while the tab is visible and no
+    // modal is open (a forced-fresh reload, so new clients appear at once).
+    setInterval(function () {
+      if (document.hidden) return;
+      if (document.querySelector('.modal-overlay.active')) return;
+      if (document.getElementById('users-container')) loadUsers(true);
+    }, 30000);
+
     // ===== Servers & deployment =====
     let linkPollTimer = null;
     let linkServerCountBefore = null;
@@ -1105,6 +1165,19 @@
       }, 5000);
     }
 
+    // Point the create form at the first ONLINE server instead of an offline one.
+    function defaultCreateServer() {
+      const sel = document.getElementById('reg-server');
+      if (!sel || !sel.options.length) return;
+      const cur = sel.options[sel.selectedIndex];
+      if (cur && !/offline/i.test(cur.textContent)) return;
+      for (const o of Array.from(sel.options)) {
+        const txt = o.textContent || '';
+        if (!/offline/i.test(txt)) { sel.value = o.value; return; }
+      }
+    }
+    setInterval(defaultCreateServer, 2500);
+
     async function createUser(e) {
       e.preventDefault();
       const username = document.getElementById('reg-username').value.trim();
@@ -1126,12 +1199,52 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Creation failed');
 
-        showToast('success', 'User Created', `Account "${username}" created on ${serverName}!`);
+        showToast('success', 'Client Created', `"${username}" is live on ${serverName}!`);
         document.getElementById('create-user-form').reset();
-        loadUsers();
+        showCreatedClient(Object.assign({ username, password, duration, limit, email, phone,
+          serverId: server, serverName }, data));
+        loadUsers(true);
       } catch (err) {
         showToast('error', 'Error', err.message);
       }
+    }
+
+    // ---- created-client card -------------------------------------------------
+    let lastCreated = null;
+
+    function showCreatedClient(u) {
+      lastCreated = u || null;
+      if (!lastCreated) return;
+      const cfg = u.config || `${u.serverHost || u.serverIp || ''}:1-65535@${u.username}:${u.password}`;
+      lastCreated.config = cfg;
+      document.getElementById('created-username-title').textContent = u.username || '-';
+      document.getElementById('created-server').textContent = u.serverName || u.server || 'server';
+      document.getElementById('created-config').textContent = cfg;
+      document.getElementById('created-password').textContent = u.password || '-';
+      document.getElementById('created-limit').textContent = (u.limit === '' || u.limit == null ? '1' : u.limit) +
+        (String(u.limit) === '1' ? ' device' : ' devices');
+      document.getElementById('created-expiry').textContent = u.expDate || (u.expTimestamp ? new Date(u.expTimestamp * 1000).toLocaleString() : (u.duration || '-'));
+      document.getElementById('created-server-ip').textContent = u.serverHost || '-';
+      document.getElementById('created-modal').classList.add('active');
+    }
+
+    function copyCreatedConfig() {
+      const text = (lastCreated && lastCreated.config) || document.getElementById('created-config').textContent;
+      const done = () => showToast('success', 'Config Copied', 'Paste it in WhatsApp and send it to the client.');
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(() => { legacyCopy(text) ? done() : window.prompt('Copy manually:', text); });
+      } else {
+        legacyCopy(text) ? done() : window.prompt('Copy manually:', text);
+      }
+    }
+
+    function createdAction(kind) {
+      if (!lastCreated) return;
+      const { username } = lastCreated;
+      const serverId = lastCreated.serverId || lastCreated.server || 'local';
+      closeModal('created-modal');
+      if (kind === 'edit') return openEditModal(username, serverId);
+      if (kind === 'delete') return deleteUser(username, serverId);
     }
 
     function openRenewModal(username, serverId) {
@@ -1161,7 +1274,7 @@
 
         showToast('success', 'User Renewed', `Account "${username}" extended successfully!`);
         closeModal('renew-modal');
-        loadUsers();
+        loadUsers(true);
       } catch (err) {
         showToast('error', 'Error', err.message);
       }
@@ -1243,7 +1356,7 @@
           }
         }
         closeModal('edit-modal');
-        loadUsers();
+        loadUsers(true);
       } catch (err) {
         showToast('error', 'Error', err.message);
       }
@@ -1260,7 +1373,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         showToast('success', 'Status Updated', data.message);
-        loadUsers();
+        loadUsers(true);
       } catch (err) {
         showToast('error', 'Error', err.message);
       }
@@ -1277,7 +1390,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         showToast('success', 'User Deleted', `Account "${username}" permanently purged`);
-        loadUsers();
+        loadUsers(true);
       } catch (err) {
         showToast('error', 'Error', err.message);
       }
@@ -1355,7 +1468,7 @@
         box.innerHTML = currentAppNotifications.length ? currentAppNotifications.slice().reverse().map(n => `
           <div class="user-item" style="align-items:stretch;">
             <div style="flex:1;min-width:220px;">
-              <strong>${n.title || 'Portal notice'}</strong> <span class="status-badge ${n.enabled === false ? 'status-blocked' : 'status-active'}">${n.enabled === false ? 'disabled' : 'active'}</span>
+              <strong>${n.title || 'Meddix notice'}</strong> <span class="status-badge ${n.enabled === false ? 'status-blocked' : 'status-active'}">${n.enabled === false ? 'disabled' : 'active'}</span>
               <div>${n.message || ''}</div>
               <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Created: ${n.createdAt || ''} ${n.expiresAt ? '• Expires: '+n.expiresAt : ''}</div>
             </div>
@@ -1388,7 +1501,7 @@
         box.innerHTML = currentAppNotifications.length ? currentAppNotifications.slice().reverse().map(n => `
           <div class="user-item" style="align-items:stretch;">
             <div style="flex:1;min-width:220px;">
-              <strong>${n.title || 'Portal notice'}</strong> <span class="status-badge ${n.enabled === false ? 'status-blocked' : 'status-active'}">${n.enabled === false ? 'disabled' : 'active'}</span>
+              <strong>${n.title || 'Meddix notice'}</strong> <span class="status-badge ${n.enabled === false ? 'status-blocked' : 'status-active'}">${n.enabled === false ? 'disabled' : 'active'}</span>
               <div>${n.message || ''}</div>
               <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Created: ${n.createdAt || ''} ${n.expiresAt ? '• Expires: '+n.expiresAt : ''}</div>
             </div>
@@ -1520,7 +1633,7 @@
   window.toggleInAppAd=async id=>{const r=await fetch(`/api/admin/app-ad/${id}/toggle`,{method:'POST'});if(!r.ok)return showToast('error','Failed','Could not toggle advert');showToast('success','Updated','Advert status changed');loadInAppAds()};
   window.deleteInAppAd=async id=>{if(!confirm('Delete this in-app advert permanently?'))return;const r=await fetch(`/api/admin/app-ad/${id}`,{method:'DELETE'});if(!r.ok)return showToast('error','Delete failed','Could not delete advert');showToast('success','Deleted','Advert deleted');loadInAppAds()};
   window.clearInAppAds=async()=>{if(!confirm('Clear ALL in-app adverts?'))return;const r=await fetch('/api/admin/app-ads-clear',{method:'POST'});if(!r.ok)return showToast('error','Failed','Could not clear ads');showToast('success','Cleared','In-app ads cleared');loadInAppAds()};
-  window.loadAppNotifications=async function(){try{const r=await fetch('/api/admin/app-notifications');const d=await r.json();window.currentAppNotifications=d.notifications||[];const box=document.getElementById('app-notifications-list');if(!box)return;box.innerHTML=window.currentAppNotifications.length?window.currentAppNotifications.slice().reverse().map(n=>`<div class="user-item" style="align-items:stretch"><div style="flex:1;min-width:220px"><strong>${n.title||'Portal notice'}</strong> <span class="status-badge ${n.enabled===false?'status-blocked':'status-active'}">${n.enabled===false?'disabled':'active'}</span><div>${n.message||''}</div><div style="font-size:11px;color:var(--text-muted);margin-top:4px">Created: ${n.createdAt||''} ${n.expiresAt?'• Expires: '+n.expiresAt:''}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn btn-secondary btn-sm" onclick="editAppNotification('${n.id}')">Edit</button><button class="btn btn-secondary btn-sm" onclick="toggleAppNotification('${n.id}')">${n.enabled===false?'Enable':'Disable'}</button><button class="btn btn-danger btn-sm" onclick="deleteAppNotification('${n.id}')">Delete</button></div></div>`).join(''):'No notifications yet'}catch(e){console.error(e)}};
+  window.loadAppNotifications=async function(){try{const r=await fetch('/api/admin/app-notifications');const d=await r.json();window.currentAppNotifications=d.notifications||[];const box=document.getElementById('app-notifications-list');if(!box)return;box.innerHTML=window.currentAppNotifications.length?window.currentAppNotifications.slice().reverse().map(n=>`<div class="user-item" style="align-items:stretch"><div style="flex:1;min-width:220px"><strong>${n.title||'Meddix notice'}</strong> <span class="status-badge ${n.enabled===false?'status-blocked':'status-active'}">${n.enabled===false?'disabled':'active'}</span><div>${n.message||''}</div><div style="font-size:11px;color:var(--text-muted);margin-top:4px">Created: ${n.createdAt||''} ${n.expiresAt?'• Expires: '+n.expiresAt:''}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn btn-secondary btn-sm" onclick="editAppNotification('${n.id}')">Edit</button><button class="btn btn-secondary btn-sm" onclick="toggleAppNotification('${n.id}')">${n.enabled===false?'Enable':'Disable'}</button><button class="btn btn-danger btn-sm" onclick="deleteAppNotification('${n.id}')">Delete</button></div></div>`).join(''):'No notifications yet'}catch(e){console.error(e)}};
   function pushBody(){return{title:document.getElementById('push-title')?.value||'',message:document.getElementById('push-message')?.value||'',expiresAt:document.getElementById('push-expires')?.value||''}}
   window.sendAppNotification=async function(e){e&&e.preventDefault();const id=document.getElementById('push-edit-id')?.value||'';const r=await fetch(id?`/api/admin/app-notification/${id}`:'/api/admin/app-notification',{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pushBody())});if(!r.ok)return showToast('error',id?'Update failed':'Push failed','Could not save notification');showToast('success',id?'Notification Updated':'Queued',id?'Push notification updated':'Notification queued');document.getElementById('app-push-form')?.reset();if(document.getElementById('push-edit-id'))document.getElementById('push-edit-id').value='';const b=document.querySelector('#app-push-form button[type="submit"]');if(b)b.textContent='📣 Push Notification To App';loadAppNotifications();if(typeof loadAppControl==='function')loadAppControl()};
   window.editAppNotification=function(id){const n=window.currentAppNotifications.find(x=>x.id===id);if(!n)return;document.getElementById('push-edit-id').value=n.id;document.getElementById('push-title').value=n.title||'';document.getElementById('push-message').value=n.message||'';document.getElementById('push-expires').value=n.expiresAt||'';const b=document.querySelector('#app-push-form button[type="submit"]');if(b)b.textContent='💾 Save Edited Notification';document.getElementById('android-app-control')?.scrollIntoView({behavior:'smooth'})};
