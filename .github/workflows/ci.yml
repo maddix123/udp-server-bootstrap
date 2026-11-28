@@ -30,11 +30,16 @@ jobs:
           done
           echo "units ok"
 
-      - name: installer refuses to run without a portal
+      - name: installer guards
         run: |
+          # --help must work for anyone
+          bash install.sh --help >/dev/null || exit 1
+          # root, but no token -> must refuse instead of half-installing
           set +e
-          out=$(bash install.sh 2>&1)
+          out=$(sudo bash install.sh 2>&1)
           rc=$?
           set -e
           echo "$out"
-          [ $rc -ne 0 ] && echo "$out" | grep -qi 'enrollment token\|portal' && echo "guard ok"
+          [ $rc -ne 0 ] || { echo "expected a non-zero exit without a token"; exit 1; }
+          echo "$out" | grep -qi 'enrollment token' || { echo "expected the token guard message"; exit 1; }
+          echo "guards ok"

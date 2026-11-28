@@ -1,3 +1,5 @@
 # nothing here is a build artefact
 *.log
 tmp/
+__pycache__/
+*.pyc
