@@ -27,7 +27,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="1.0.0"
+BOOTSTRAP_VERSION="1.0.0"   # (os-release also defines VERSION - keep ours separate)
 PORTAL_URL="${PORTAL_URL:-}"
 ENROLL_TOKEN="${ENROLL_TOKEN:-}"
 UDP_PORT="${UDP_PORT:-36712}"
@@ -75,7 +75,7 @@ export DEBIAN_FRONTEND=noninteractive
 TMPDIR_RUN="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_RUN"' EXIT
 
-printf '\n%subbootstrap %s%s  portal=%s  port=%s\n\n' "$C_INFO" "$VERSION" "$C_OFF" "$PORTAL_URL" "$UDP_PORT"
+printf '\n%subbootstrap %s%s  portal=%s  port=%s\n\n' "$C_INFO" "$BOOTSTRAP_VERSION" "$C_OFF" "$PORTAL_URL" "$UDP_PORT"
 
 # ---------------------------------------------------------------- 1. packages
 step "installing OS packages"
@@ -205,8 +205,14 @@ if [[ $SKIP_ENROLL -eq 1 ]]; then
   exit 0
 fi
 
+ALREADY_LINKED=""
+[[ -f /etc/udp-agent/server.json ]] && ALREADY_LINKED="$(python3 -c 'import json;print(json.load(open("/etc/udp-agent/server.json")).get("server_id",""))' 2>/dev/null || true)"
+if [[ -n "$ALREADY_LINKED" ]]; then
+  ok "this box is already linked to the portal as ${ALREADY_LINKED} - refreshing its registration"
+fi
+
 step "linking to the portal"
-ENROLL_JSON="$(python3 - "$ENROLL_TOKEN" "$SERVER_NAME" "$PUBLIC_IP" "$UDP_PORT" "$VERSION" <<'PY'
+ENROLL_JSON="$(python3 - "$ENROLL_TOKEN" "$SERVER_NAME" "$PUBLIC_IP" "$UDP_PORT" "$BOOTSTRAP_VERSION" <<'PY'
 import json, socket, sys
 token, name, host, port, version = sys.argv[1:6]
 print(json.dumps({"token": token, "name": name, "host": host, "udp_port": int(port),
@@ -220,13 +226,25 @@ for attempt in 1 2 3; do
   warn "enrollment attempt $attempt failed — retrying"
   RESP=""; sleep 3
 done
-[[ -n "$RESP" ]] || die "could not reach the portal to enroll (is $PORTAL_URL reachable from this box?)"
-echo "$RESP" | grep -q '"ok":true' || die "portal refused enrollment: $RESP"
+[[ -n "$RESP" ]] || {
+  if [[ -n "$ALREADY_LINKED" ]]; then
+    warn "portal unreachable, but this box is already linked as ${ALREADY_LINKED} - leaving it as is"
+    exit 0
+  fi
+  die "could not reach the portal to enroll (is $PORTAL_URL reachable from this box?)"
+}
+if ! echo "$RESP" | grep -q '"ok":true'; then
+  if [[ -n "$ALREADY_LINKED" ]] && echo "$RESP" | grep -q 'already used'; then
+    ok "link token was already spent by this box - still linked as ${ALREADY_LINKED}"
+    exit 0
+  fi
+  die "portal refused enrollment: $RESP"
+fi
 
 SERVER_ID="$(echo "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')"
 mkdir -p /etc/udp-agent
 printf '{"server_id":"%s","portal":"%s","enrolled_at":%s,"version":"%s"}\n' \
-  "$SERVER_ID" "$PORTAL_URL" "$(date +%s)" "$VERSION" > /etc/udp-agent/server.json
+  "$SERVER_ID" "$PORTAL_URL" "$(date +%s)" "$BOOTSTRAP_VERSION" > /etc/udp-agent/server.json
 ok "enrolled as ${SERVER_ID}"
 
 printf '\n%sbootstrap complete%s\n' "$C_OK" "$C_OFF"
