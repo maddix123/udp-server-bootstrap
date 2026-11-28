@@ -65,6 +65,56 @@ behind Cloudflare — it honours `X-Forwarded-Proto`, and you can pin the canoni
 Everything above, and the registry starts with a `local` entry so the portal manages this machine
 directly (no SSH hop).
 
+
+## Terminal control panel — `maddix`
+
+Once the server role is installed, type:
+
+```bash
+maddix          # or: udp
+```
+
+and you get an interactive, colour panel with live IP / RAM / CPU and tunnel state:
+
+```
+  ==============================================================
+   MADDIX PRO - UDP MANAGER
+   v1.0  ·  WhatsApp +256 752 972 945
+  ==============================================================
+   IP  203.0.113.10     ONLINE
+   RAM 28%   CPU 2%     tunnel up
+  ==============================================================
+
+    CHOOSE AN OPTION
+
+   [1] Install / repair server     [6] Block / unblock client
+   [2] Create client               [7] Device limit
+   [3] Client list + configs       [8] Server info
+   [4] Renew client                [9] Speed tweak (BBR)
+   [5] Delete client              [10] Uninstall
+   [0]  Exit
+```
+
+Every client config is handed out as:
+
+```
+203.0.113.10:1-65535@USER:PASSWORD
+```
+
+i.e. **`IP:port@user:passwd`** — host first, credentials after the `@`.
+
+Scriptable too (nothing waits for a keypress when stdin is not a terminal):
+
+```bash
+maddix list                        # clients, expiry, device count and config string
+maddix add ahmed secret 30 1       # user pass days devices
+maddix config ahmed                # just: 203.0.113.10:1-65535@ahmed:secret
+maddix del ahmed
+maddix info                        # IP, uptime, load, RAM, disk, service states
+```
+
+Support contact shown to users: **WhatsApp +256 752 972 945**.
+
 ## Options
 
 ```
