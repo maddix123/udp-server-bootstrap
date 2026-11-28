@@ -178,9 +178,15 @@ do_list() {
     elif [[ "$(date -d "$exp" +%s 2>/dev/null || echo 0)" -lt "$(date +%s)" ]]; then badge="${Y}expired${N}"
     else badge="${G}active${N}"; fi
     ends="$(date -d "$exp" '+%d %b %Y' 2>/dev/null || echo "$exp")"
-    printf '   %s%s%s  %s· %s device%s%s  %s· ends %s%s  %s\n' \
-      "$W" "$u" "$N" "$D" "$lim" "$([[ "$lim" == "1" ]] || echo s)" "$N" "$D" "$ends" "$N" "$badge"
-    printf '     %s%s:%s@%s:%s%s\n' "$C" "$ip" "1-65535" "$u" "$pw" "$N"
+    local devtxt
+    if [[ "$lim" == "?" || -z "$lim" ]]; then devtxt="devices unset"; else devtxt="$lim device$([[ "$lim" == "1" ]] || echo s)"; fi
+    printf '   %s%s%s  %s· %s%s  %s· ends %s%s  %s\n' \
+      "$W" "$u" "$N" "$D" "$devtxt" "$N" "$D" "$ends" "$N" "$badge"
+    if [[ -z "$pw" || "$pw" == "-" ]]; then
+      printf '     %s%s:1-65535@%s:<no password set - use Edit in the portal>%s\n' "$Y" "$ip" "$u" "$N"
+    else
+      printf '     %s%s:%s@%s:%s%s\n' "$C" "$ip" "1-65535" "$u" "$pw" "$N"
+    fi
     [[ $n -lt $(printf '%s\n' "$rows" | wc -l) ]] && printf '\n'
   done <<< "$rows"
   thin

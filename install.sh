@@ -309,6 +309,25 @@ printf '   type \033[1;32mmaddix\033[0m for the control panel\n\n'
 MOTD
     chmod 644 /etc/profile.d/maddix-motd.sh
     ok "login banner installed"
+
+    # Open the panel automatically on an interactive login (MADDIX_NO_MENU=1 skips it).
+    cat > /etc/profile.d/maddix-menu.sh <<'AUTOMENU'
+case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
+[ -n "${MADDIX_NO_MENU:-}" ] && return 0
+[ -t 0 ] && [ -t 1 ] && [ -x /usr/local/bin/maddix ] && /usr/local/bin/maddix
+AUTOMENU
+    chmod 644 /etc/profile.d/maddix-menu.sh
+    ok "panel opens on login"
+
+    # Take over a legacy third-party UDP menu installed as /usr/bin/udp, so the
+    # command people already have in their fingers opens this panel instead.
+    if [ -f /usr/bin/udp ] && [ ! -L /usr/bin/udp ]; then
+      if head -c 200 /usr/bin/udp 2>/dev/null | grep -qiE 'udp custom manager|by @|#!/bin/(ba)?sh'; then
+        cp -a /usr/bin/udp /usr/bin/udp-legacy-menu.bak 2>/dev/null || true
+        ln -sf /usr/local/bin/maddix /usr/bin/udp
+        ok "legacy /usr/bin/udp menu replaced (backup: /usr/bin/udp-legacy-menu.bak)"
+      fi
+    fi
   else
     printf '  %s[dry-run]%s would install udp-agent, udp-usage, udp-connlimit to /usr/local/bin\n' "$C_DIM" "$C_OFF"
   fi

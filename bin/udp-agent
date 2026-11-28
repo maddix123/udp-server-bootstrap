@@ -21,9 +21,14 @@ case "$action" in
 
   list)
     while IFS=: read -r name _ uid _ gecos _ _ _; do
-      # same filter as the portal: shell=false users that have a GECOS "limit,password"
-      [[ "$gecos" == *","* ]] || continue
-      limit="${gecos%%,*}"; password="${gecos#*,}"
+      # Clients created here carry a GECOS of "limit,password". Accounts made by
+      # other managers (or by hand) have no GECOS - still list them, so nothing
+      # ever goes missing from the portal; limit/password just show as unknown.
+      if [[ "$gecos" == *","* ]]; then
+        limit="${gecos%%,*}"; password="${gecos#*,}"
+      else
+        limit="?"; password="-"
+      fi
       expj=""; [ -f "$META_DIR/$name" ] && expj=$(tr -d "\n" < "$META_DIR/$name" 2>/dev/null)
       locked=$(passwd -S "$name" 2>/dev/null | awk '{print $2}')
       expdate=$(chage -l "$name" 2>/dev/null | awk -F: '/Account expires/ {gsub(/^[ \t]+/,"",$2); print $2}')
